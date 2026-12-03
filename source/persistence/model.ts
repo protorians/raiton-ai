@@ -1,7 +1,7 @@
 import type {CapabilityId} from "../types.ts"
 
 export const MODEL_VERSION = 1
-export const GENERATOR_VERSION = "0.1.0"
+export const GENERATOR_VERSION = "0.2.0"
 
 export type EntityScope = "G" | "T" | "O"
 export type FieldType = "uuid" | "string" | "text" | "number" | "boolean" | "timestamp" | "json" | "enum"

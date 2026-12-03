@@ -61,7 +61,7 @@ export abstract class AiDomainCommand extends RaitonCommand {
 export default class AiCommand extends AiDomainCommand {
   readonly name = "ai"
   readonly description = "Gateway IA multi-fournisseurs (@raiton/ai)"
-  readonly version = "0.1.0"
+  readonly version = "0.2.0"
 
   register(): void {
     const ai = this.aiParent

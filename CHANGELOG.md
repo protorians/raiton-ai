@@ -7,6 +7,58 @@ public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+Durcissement des appels facturables, surfaces complémentaires (MCP runtime,
+génération ORM, streaming CLI) et documentation de migration. Aucun changement
+cassant : les ajouts de contrat sont optionnels.
+
+### Ajouté
+
+- **MCP runtime** : `AiMcpServer` expose `ai.chat`, `ai.embed`, `ai.rerank`,
+  `ai.image`, `ai.transcribe`, `ai.speech`, `ai.models`, `ai.cost`, `ai.prompt`
+  et `ai.route.explain`, avec scopes, ressources et prompts ; la résolution du
+  tenant reste côté serveur.
+- **Fournisseurs** : signature AWS SigV4 pour Bedrock sans SDK, transcription,
+  rerank et embeddings Google dans l'adaptateur HTTP, respect de `Retry-After`
+  sur les erreurs réessayables.
+- **Gateway** : revendication atomique des clés d'idempotence (rejeu, conflit,
+  clé libérée après échec), réservation de budget et de quotas avant appel,
+  route de modération, paramètres `topP` et `stop`.
+- **Persistance** : génération d'un adaptateur `AiAdapter` complet par ORM
+  (Prisma, TypeORM, Sequelize, générique), artefacts sélectionnables et
+  colonnes de portée tenant/organisation.
+- **CLI** : `chat --stream` (deltas sur stdout, JSON/CI préservés) et
+  `chat --dry-run` (routage et coût estimés sans appel fournisseur), options
+  `--orm`, `--dialect`, `--entity`, `--artifacts` et `--out` pour `generate`.
+- **Benchmark** : `bun run bench` fournit un référentiel NFR (latences
+  chat/embed/cache), sans porte CI.
+- **Documentation** : `docs/migration.md` (mapping OpenAI, Anthropic et HTTP
+  brut) et README restructuré avec `README.md` en entrée anglaise.
+
+### Corrigé
+
+- Les erreurs HTTP publiques renvoient leur statut réel au lieu d'une enveloppe
+  `200` avec un corps d'erreur.
+- Le cache sémantique est cloisonné par principal, modèle, version de prompt et
+  politique ; la clé inclut les schémas d'outils et les paramètres
+  d'échantillonnage.
+- `PromptService.verify` recalcule le hash de contenu : un contenu altéré ne
+  vérifie plus.
+- Les réservations sont rattachées à leur quota exact, les unités expirées sont
+  remboursées et la réconciliation passe par un enregistrement d'audit sans
+  muter l'usage append-only.
+- Les guardrails appliquent les actions et le mode de défaillance configurés.
+- La maintenance ne purge plus les entrées de cache encore valides.
+
+### Modifié
+
+- `ChatInput` accepte des définitions d'outils sans champs de persistance et
+  ajoute `topP` et `stop` ; `RerankInput` accepte `idempotencyKey` ;
+  `BudgetReservation.quotaId` est optionnel.
+- Les entités canoniques de portée tenant/organisation incluent les colonnes
+  `tenant_id` et `organization_id` ; les réservations incluent `quota_id`.
+
 ## [0.1.0] - 2026-12-03
 
 Premier socle public : gateway IA indépendante des fournisseurs, du niveau L0
@@ -50,5 +102,6 @@ golden path hors ligne.
   catalogue d'erreurs (`docs/errors.*`), `AGENTS.md` et exemples exécutables.
 - **Tests** : 85 tests de contrat, d'intégration, de sécurité et de CLI.
 
-[Unreleased]: https://github.com/protorians/raiton-ai/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/protorians/raiton-ai/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/protorians/raiton-ai/releases/tag/v0.2.0
 [0.1.0]: https://github.com/protorians/raiton-ai/releases/tag/v0.1.0

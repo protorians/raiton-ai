@@ -1,6 +1,6 @@
 {
   "name": "@raiton/ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Provider-agnostic AI gateway for the Raiton framework: providers, routing, prompts, tools, guardrails, usage, cache, evals and observability.",
   "repository": {
     "type": "git",
