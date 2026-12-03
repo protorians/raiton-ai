@@ -118,11 +118,24 @@ export class CacheService {
     return {hit: true, bypassed: false, entry}
   }
 
-  async semanticGet(input: {tenantId?: string | null; principalScope?: string | null; text: string; key: string}): Promise<CacheLookup> {
+  async semanticGet(input: {
+    tenantId?: string | null
+    principalScope?: string | null
+    text: string
+    key: string
+    model?: string
+    promptVersion?: string | null
+    policyVersion?: number | null
+  }): Promise<CacheLookup> {
     if (!this.config.cache.semantic || !this.embedder) return {hit: false, bypassed: true}
     const vector = await this.embedder(input.text)
     const candidates = (await this.adapter.cacheEntries.findMany({tenantId: input.tenantId ?? null}))
       .filter(entry => entry.vector && Date.parse(entry.expiresAt) > Date.now())
+      // A semantic hit must never cross the principal, model, prompt or policy boundary.
+      .filter(entry => (entry.principalScope ?? null) === (input.principalScope ?? null))
+      .filter(entry => !input.model || entry.model === input.model)
+      .filter(entry => input.promptVersion === undefined || entry.promptVersion === input.promptVersion)
+      .filter(entry => input.policyVersion === undefined || entry.policyVersion === input.policyVersion)
     let best: {entry: CacheEntry; similarity: number} | null = null
     for (const entry of candidates) {
       const similarity = cosine(vector, entry.vector!)
@@ -198,6 +211,13 @@ export class CacheService {
 
   async purgeTenant(tenantId: string): Promise<number> {
     return this.invalidate({tenantId})
+  }
+
+  /** Remove expired entries and enforce the bound; never purge live entries. */
+  async pruneExpired(): Promise<number> {
+    const before = await this.adapter.cacheEntries.count()
+    await this.prune()
+    return before - await this.adapter.cacheEntries.count()
   }
 
   async verify(entry: CacheEntry): Promise<boolean> {

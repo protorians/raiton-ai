@@ -28,6 +28,44 @@ describe("cache", () => {
     expect(hit.similarity).toBeGreaterThan(0.99)
   })
 
+  it("separates cache entries by tool schema and sampling parameters", async () => {
+    const ai = await makeKernel()
+    const tool = (inputSchema: Record<string, unknown>) => ({
+      name: "lookup",
+      description: "Lookup",
+      inputSchema,
+      strict: true,
+      sideEffect: "none" as const,
+      scopes: [],
+      timeoutMs: 1_000,
+    })
+    const first = await ai.gateway.chat({
+      prompt: "Bonjour",
+      cache: true,
+      tools: [tool({type: "object", properties: {city: {type: "string"}}})],
+    })
+    const second = await ai.gateway.chat({
+      prompt: "Bonjour",
+      cache: true,
+      tools: [tool({type: "object", properties: {country: {type: "string"}}})],
+    })
+    expect(first.cached).toBe(false)
+    expect(second.cached).toBe(false)
+
+    const seeded = await ai.gateway.chat({prompt: "Bonjour", cache: true, seed: 7})
+    const reseeded = await ai.gateway.chat({prompt: "Bonjour", cache: true, seed: 8})
+    expect(seeded.cached).toBe(false)
+    expect(reseeded.cached).toBe(false)
+  })
+
+  it("does not cache creative or high-temperature calls by default", async () => {
+    const ai = await makeKernel()
+    const first = await ai.gateway.chat({prompt: "Bonjour", cache: true, temperature: 1})
+    const second = await ai.gateway.chat({prompt: "Bonjour", cache: true, temperature: 1})
+    expect(first.cached).toBe(false)
+    expect(second.cached).toBe(false)
+  })
+
   it("deduplicates concurrent producers with single-flight", async () => {
     const ai = await makeKernel()
     let calls = 0
@@ -39,6 +77,16 @@ describe("cache", () => {
     expect(a).toBe("value")
     expect(b).toBe("value")
     expect(calls).toBe(1)
+  })
+
+  it("prunes only expired entries during maintenance", async () => {
+    const ai = await makeKernel()
+    const live = await ai.cache.set({key: "live", tenantId: null, provider: "fake", model: "fake-chat", payload: {a: 1}})
+    const expired = await ai.cache.set({key: "expired", tenantId: null, provider: "fake", model: "fake-chat", payload: {a: 2}})
+    await ai.adapter.cacheEntries.update(expired.id, {expiresAt: new Date(Date.now() - 1_000).toISOString()})
+    expect(await ai.cache.pruneExpired()).toBe(1)
+    expect(await ai.adapter.cacheEntries.findById(live.id)).toBeTruthy()
+    expect((await ai.cache.get("live", {tenantId: null})).hit).toBe(true)
   })
 
   it("detects a corrupted entry", async () => {

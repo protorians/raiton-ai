@@ -690,6 +690,7 @@ export interface Quota extends BaseRecord {
 export interface BudgetReservation extends BaseRecord {
   requestId: string
   tenantId?: string | null
+  quotaId?: string | null
   dimension: "tokens" | "cost"
   amount: number
   currency: string
@@ -1142,10 +1143,12 @@ export interface ChatInput {
   promptName?: string
   promptVersion?: number
   variables?: Record<string, unknown>
-  tools?: string[] | ToolDefinition[]
+  tools?: string[] | Array<Omit<ToolDefinition, "id" | "createdAt" | "updatedAt">>
   toolChoice?: ChatRequest["toolChoice"]
   temperature?: number
   maxTokens?: number
+  topP?: number
+  stop?: string[]
   seed?: number
   responseSchema?: Record<string, unknown>
   stream?: boolean
@@ -1200,6 +1203,7 @@ export interface RerankInput {
   query: string
   documents: string[]
   topN?: number
+  idempotencyKey?: string
 }
 
 export interface AiHealthReport {

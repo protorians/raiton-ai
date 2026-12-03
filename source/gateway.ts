@@ -36,7 +36,7 @@ import {GuardrailService} from "./guardrails.ts"
 import {StreamManager} from "./streaming.ts"
 import {GovernanceService} from "./governance.ts"
 import {hashJson, randomId} from "./utils/crypto.ts"
-import {estimateCost, estimateMessagesTokens, roundAmount} from "./utils/tokens.ts"
+import {estimateCost, estimateMessagesTokens, estimateTokens} from "./utils/tokens.ts"
 
 export interface GatewayEvent {
   name: string
@@ -50,6 +50,18 @@ export interface GatewayOptions {
 interface ResolvedModel {
   model: Model
   provider: string
+}
+
+interface IdempotencyClaim {
+  replay: Record<string, unknown> | null
+  commit: (result: Record<string, unknown>) => Promise<void>
+  abort: () => Promise<void>
+}
+
+const NOOP_CLAIM: IdempotencyClaim = {
+  replay: null,
+  commit: async () => {},
+  abort: async () => {},
 }
 
 const CAPABILITY_ALLOWED = new Set(["chat", "embed", "rerank", "image", "transcribe", "speech", "moderate", "vision"])
@@ -108,7 +120,19 @@ export class Gateway {
     })
   }
 
-  private async checkIdempotency(key: string | undefined, ctx: AiContext, scope: string, payloadHash: string): Promise<Record<string, unknown> | null> {
+  private readonly idempotencyLocks = new Map<string, Promise<void>>()
+
+  private idempotencyLockKey(key: string, ctx: AiContext, scope: string): string {
+    return `${ctx.tenantId ?? "public"}:${ctx.principalId ?? "-"}:${scope}:${key}`
+  }
+
+  /**
+   * Claim an idempotency key atomically before any provider call. Concurrent
+   * callers in this process wait for the producer; a completed record replays
+   * the same result; a different payload is a stable conflict. An abandoned
+   * in-flight record older than the reservation TTL may be reclaimed.
+   */
+  private async beginIdempotency(key: string | undefined, ctx: AiContext, scope: string, payloadHash: string): Promise<IdempotencyClaim> {
     if (!key) {
       if (this.config.usage.requireIdempotency) {
         throw new AiError(AI_ERRORS.CONFIG_INVALID, {
@@ -116,32 +140,63 @@ export class Gateway {
           hint: "Une clé d'idempotence est obligatoire pour les appels facturables.",
         })
       }
-      return null
+      return NOOP_CLAIM
     }
-    const existing = await this.adapter.idempotencyRecords.findOne({key, tenantId: ctx.tenantId ?? null, scope})
-    if (!existing) return null
-    if (existing.payloadHash !== payloadHash) {
-      throw new AiError(AI_ERRORS.IDEMPOTENCY_CONFLICT, {key, scope})
+    const lockKey = this.idempotencyLockKey(key, ctx, scope)
+    const pending = this.idempotencyLocks.get(lockKey)
+    if (pending) await pending
+    let release!: () => void
+    const lock = new Promise<void>(resolve => { release = resolve })
+    this.idempotencyLocks.set(lockKey, lock)
+    let released = false
+    const finish = () => {
+      if (released) return
+      released = true
+      this.idempotencyLocks.delete(lockKey)
+      release()
     }
-    if (existing.status === "in-flight") {
-      throw new AiError(AI_ERRORS.IDEMPOTENCY_CONFLICT, {key, scope, reason: "in-flight"})
+    try {
+      const where = {key, tenantId: ctx.tenantId ?? null, scope}
+      const existing = await this.adapter.idempotencyRecords.findOne(where)
+      if (existing) {
+        if (existing.payloadHash !== payloadHash) {
+          throw new AiError(AI_ERRORS.IDEMPOTENCY_CONFLICT, {key, scope})
+        }
+        if (existing.status === "completed") {
+          finish()
+          return {...NOOP_CLAIM, replay: existing.result ?? {}}
+        }
+        const age = Date.now() - Date.parse(existing.updatedAt)
+        if (age <= this.config.usage.reservationTtlSeconds * 1000) {
+          throw new AiError(AI_ERRORS.IDEMPOTENCY_CONFLICT, {key, scope, reason: "in-flight"})
+        }
+        await this.adapter.idempotencyRecords.update(existing.id, {payloadHash, status: "in-flight", result: null})
+      } else {
+        await this.adapter.idempotencyRecords.create({...where, payloadHash, result: null, status: "in-flight"})
+      }
+      return {
+        replay: null,
+        commit: async result => {
+          try {
+            const record = await this.adapter.idempotencyRecords.findOne(where)
+            if (record) await this.adapter.idempotencyRecords.update(record.id, {status: "completed", result})
+          } finally {
+            finish()
+          }
+        },
+        abort: async () => {
+          try {
+            const record = await this.adapter.idempotencyRecords.findOne(where)
+            if (record && record.status === "in-flight") await this.adapter.idempotencyRecords.delete(record.id)
+          } finally {
+            finish()
+          }
+        },
+      }
+    } catch (error) {
+      finish()
+      throw error
     }
-    return existing.result ?? {}
-  }
-
-  private async storeIdempotency(key: string | undefined, ctx: AiContext, scope: string, payloadHash: string, result: Record<string, unknown>): Promise<void> {
-    if (!key) return
-    const existing = await this.adapter.idempotencyRecords.findOne({key, tenantId: ctx.tenantId ?? null, scope})
-    const data = {
-      key,
-      tenantId: ctx.tenantId ?? null,
-      scope,
-      payloadHash,
-      result,
-      status: "completed" as const,
-    }
-    if (existing) await this.adapter.idempotencyRecords.update(existing.id, data)
-    else await this.adapter.idempotencyRecords.create(data)
   }
 
   private async resolveModel(modelName: string | undefined, provider?: string): Promise<ResolvedModel | null> {
@@ -223,7 +278,11 @@ export class Gateway {
     messages: ProviderWireMessage[]
     temperature?: number
     maxTokens?: number
-    tools: string[]
+    topP?: number
+    stop?: string[]
+    seed?: number
+    toolChoice?: ChatInput["toolChoice"]
+    tools: Array<{name: string; inputSchema: Record<string, unknown>}>
     outputSchema: Record<string, unknown> | null
   }): string {
     return this.cache.key({
@@ -237,9 +296,13 @@ export class Gateway {
       parameters: {
         temperature: args.temperature ?? 0,
         maxTokens: args.maxTokens ?? null,
+        topP: args.topP ?? null,
+        stop: args.stop ?? null,
+        seed: args.seed ?? null,
+        toolChoice: args.toolChoice ?? null,
         responseSchema: args.outputSchema,
       },
-      tools: args.tools.map(name => ({name, inputSchema: {}})),
+      tools: args.tools,
       input: args.messages.map(message => `${message.role}:${message.content}`).join("\n"),
     })
   }
@@ -259,6 +322,20 @@ export class Gateway {
       capability,
       context: ctx,
     })
+  }
+
+  /** Reserve budget/quota before any billable call. Fail closed when enabled. */
+  private async reserveUsage(ctx: AiContext, requestId: string, amounts: {cost?: number; tokens?: number}): Promise<BudgetReservation[]> {
+    if (!this.config.capabilities.includes("usage")) return []
+    return this.usage.reserve(ctx, requestId, amounts)
+  }
+
+  private estimateModelCost(model: Model, amounts: {inputTokens?: number; outputTokens?: number; units?: number}): number {
+    return this.catalog.costOf(model, {
+      inputTokens: amounts.inputTokens ?? 0,
+      outputTokens: amounts.outputTokens ?? 0,
+      units: amounts.units,
+    }).amount
   }
 
   private candidateChain(decision: RouteDecision): RouteCandidate[] {
@@ -309,15 +386,16 @@ export class Gateway {
       ? await Promise.all(toolNames.map(name => this.tools.get(name)))
       : []
     const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
-    const cached = await this.checkIdempotency(input.idempotencyKey ?? ctx.idempotencyKey ?? undefined, ctx, "chat", payloadHash)
-    if (cached && (cached as any).content !== undefined) return cached as unknown as ChatResult
+    const idempotencyKey = input.idempotencyKey ?? ctx.idempotencyKey ?? undefined
+    const claim = await this.beginIdempotency(idempotencyKey, ctx, "chat", payloadHash)
+    if (claim.replay && (claim.replay as any).content !== undefined) return claim.replay as unknown as ChatResult
 
     const request = await this.createRequest({
       capability: "chat",
       ctx,
       model: input.model,
       provider: input.provider,
-      idempotencyKey: input.idempotencyKey ?? ctx.idempotencyKey ?? undefined,
+      idempotencyKey,
       payloadHash,
       promptVersion: prompt.promptVersion,
     })
@@ -359,16 +437,34 @@ export class Gateway {
         messages: inspected.messages,
         temperature: input.temperature,
         maxTokens: input.maxTokens,
-        tools: toolNames,
+        topP: input.topP,
+        stop: input.stop,
+        seed: input.seed,
+        toolChoice: input.toolChoice,
+        tools: toolDefinitions.map(definition => ({name: definition.name, inputSchema: definition.inputSchema})),
         outputSchema: prompt.outputSchema,
       })
-      const cacheWanted = input.cache === true && this.config.cache.enabled
+      const cacheWanted = input.cache === true
+        && this.config.cache.enabled
+        && (this.config.cache.allowCreative || (input.temperature ?? 0) < 1)
       if (cacheWanted) {
-        const hit = await this.cache.get(key, {
+        const cacheText = inspected.messages.map(message => message.content).join("\n")
+        let hit = await this.cache.get(key, {
           tenantId: ctx.tenantId,
           principalScope: ctx.principalId ?? ctx.keyId ?? null,
-          text: inspected.messages.map(message => message.content).join("\n"),
+          text: cacheText,
         })
+        if (!hit.hit && this.config.cache.semantic) {
+          hit = await this.cache.semanticGet({
+            tenantId: ctx.tenantId,
+            principalScope: ctx.principalId ?? ctx.keyId ?? null,
+            text: cacheText,
+            key,
+            model: decision.selected,
+            promptVersion: prompt.promptVersion,
+            policyVersion: decision.policyVersion,
+          })
+        }
         if (hit.hit && hit.entry) {
           await this.cache.verify(hit.entry)
           const payload = hit.entry.payload as any
@@ -412,7 +508,7 @@ export class Gateway {
             guardrails: [],
             warnings: [...prompt.warnings, "cache-hit"],
           }
-          await this.storeIdempotency(input.idempotencyKey ?? ctx.idempotencyKey ?? undefined, ctx, "chat", payloadHash, result as any)
+          await claim.commit(result as any)
           return result
         }
       }
@@ -443,6 +539,8 @@ export class Gateway {
             messages: inspected.messages,
             temperature: input.temperature,
             maxTokens: input.maxTokens,
+            topP: input.topP,
+            stop: input.stop,
             seed: input.seed,
             tools: toolDefinitions.map(definition => ({
               name: definition.name,
@@ -587,7 +685,7 @@ export class Gateway {
         })
       }
       await this.adapter.requests.update(request.id, {status: "succeeded", model: effectiveModel.name, provider: effectiveProvider})
-      await this.storeIdempotency(input.idempotencyKey ?? ctx.idempotencyKey ?? undefined, ctx, "chat", payloadHash, result as any)
+      await claim.commit(result as any)
       this.emit("ai.chat.completed", {
         requestId: request.id,
         provider: effectiveProvider,
@@ -598,6 +696,8 @@ export class Gateway {
       return result
     } catch (error) {
       const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
+      // A failed call must not poison the key: a retry with the same payload is allowed.
+      await claim.abort()
       await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
       this.emit("ai.chat.failed", {requestId: request.id, code: aiError.code})
       throw aiError
@@ -608,6 +708,9 @@ export class Gateway {
     const prompt = await this.promptMessages(input, ctx)
     const explicitTools = await this.resolveTools(input.tools)
     const toolNames = [...new Set([...prompt.toolNames, ...explicitTools.names])]
+    const toolDefinitions = toolNames.length
+      ? await Promise.all(toolNames.map(name => this.tools.get(name)))
+      : []
     const request = await this.createRequest({capability: "chat", ctx, model: input.model, provider: input.provider, promptVersion: prompt.promptVersion})
     const inspected = await this.guardrails.inspectInput({
       requestId: request.id,
@@ -631,19 +734,50 @@ export class Gateway {
     })
     const model = await this.modelFor(decision)
     await this.guardProvider(decision.provider, "chat", ctx)
+    const started = Date.now()
+    const estimate = estimateCost(
+      this.estimatedInputTokens(inspected.messages),
+      input.maxTokens ?? 1024,
+      (model.model.prices.find(price => price.unit === "input-token") ?? model.model.prices[0])?.amount ?? 0,
+      (model.model.prices.find(price => price.unit === "output-token") ?? model.model.prices[0])?.amount ?? 0,
+    )
+    let reservations: BudgetReservation[]
+    try {
+      reservations = await this.reserveUsage(ctx, request.id, {
+        cost: estimate,
+        tokens: this.estimatedInputTokens(inspected.messages) + (input.maxTokens ?? 1024),
+      })
+    } catch (error) {
+      const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.BILLING_UNAVAILABLE, {cause: String((error as any)?.message ?? error)})
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
+      throw aiError
+    }
     const session = await this.streams.open(request.id, ctx)
     await this.adapter.requests.update(request.id, {
       routeDecisionId: decision.id, streamSessionId: session.id, model: decision.selected, provider: decision.provider, status: "running",
     })
     const provider = this.providers.get(decision.provider)
-    if (!provider.stream) throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {capability: "streaming", provider: decision.provider})
+    if (!provider.stream) {
+      await this.usage.refund(reservations)
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED.code})
+      throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {capability: "streaming", provider: decision.provider})
+    }
     let guardText = ""
     const source = provider.stream({
       model: model.model.modelId,
       messages: inspected.messages,
       temperature: input.temperature,
       maxTokens: input.maxTokens,
+      topP: input.topP,
+      stop: input.stop,
       seed: input.seed,
+      tools: toolDefinitions.map(definition => ({
+        name: definition.name,
+        description: definition.description,
+        inputSchema: definition.inputSchema,
+        strict: definition.strict,
+      })),
+      toolChoice: input.toolChoice,
       stream: true,
     })
     const guarded = (async function* (this: Gateway) {
@@ -667,26 +801,19 @@ export class Gateway {
       }
     }).call(this)
     const events = this.streams.run(session.id, guarded)
-    const started = Date.now()
-    const estimate = estimateCost(
-      this.estimatedInputTokens(inspected.messages),
-      input.maxTokens ?? 1024,
-      (model.model.prices.find(price => price.unit === "input-token") ?? model.model.prices[0])?.amount ?? 0,
-      (model.model.prices.find(price => price.unit === "output-token") ?? model.model.prices[0])?.amount ?? 0,
-    )
     const tracked = this.accountStream(events, {
       requestId: request.id,
       ctx,
       provider: decision.provider,
       model: model.model,
       started,
-      estimate,
+      reservations,
       promptVersion: prompt.promptVersion,
     })
     return {sessionId: session.id, requestId: request.id, events: tracked, route: decision}
   }
 
-  /** Account a streaming call: quota reservation, usage and terminal status. */
+  /** Account a streaming call: settle the reservation, usage and terminal status. */
   private async *accountStream(
     source: AsyncIterable<StreamEvent>,
     input: {
@@ -695,18 +822,14 @@ export class Gateway {
       provider: string
       model: Model
       started: number
-      estimate: number
+      reservations: BudgetReservation[]
       promptVersion: string | null
     },
   ): AsyncGenerator<StreamEvent> {
-    let reservations: BudgetReservation[] = []
-    try {
-      reservations = await this.usage.reserve(input.ctx, input.requestId, {cost: input.estimate})
-    } catch {
-      reservations = []
-    }
+    const reservations = input.reservations
     let usage = {inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, units: 0}
     let completed = false
+    let errored = false
     let terminal: "closed" | "failed" | "cancelled" = "failed"
     try {
       for await (const event of source) {
@@ -714,10 +837,10 @@ export class Gateway {
           usage = {...usage, ...(event.data as any)}
         }
         if (event.type === "end") completed = true
-        if (event.type === "end" || event.type === "heartbeat") terminal = "closed"
+        if (event.type === "error") errored = true
         yield event
       }
-      terminal = completed ? "closed" : "cancelled"
+      terminal = errored ? "failed" : completed ? "closed" : "cancelled"
     } catch (error) {
       terminal = "failed"
       throw error
@@ -753,107 +876,185 @@ export class Gateway {
         currency: cost.currency,
         priceFingerprint: cost.priceFingerprint,
       })
-      await this.adapter.requests.update(input.requestId, {status: terminal === "failed" ? "failed" : "succeeded"})
+      await this.adapter.requests.update(input.requestId, {
+        status: terminal === "failed" ? "failed" : terminal === "cancelled" ? "cancelled" : "succeeded",
+      })
     }
   }
 
   async embed(input: EmbedInput, ctx: AiContext = {}): Promise<EmbedResult> {
     const started = Date.now()
-    const request = await this.createRequest({capability: "embed", ctx, model: input.model, provider: input.provider})
     const text = Array.isArray(input.input) ? input.input.join("\n") : input.input
-    const {decision} = await this.router.route({
-      capability: "embed",
-      provider: input.provider,
-      model: input.model,
-      prompt: text,
-      tenantId: ctx.tenantId,
-      requestId: request.id,
-      context: ctx,
+    const inputTokensEstimate = (Array.isArray(input.input) ? input.input : [input.input])
+      .reduce((total, item) => total + estimateTokens(item), 0)
+    const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
+    const idempotencyKey = input.idempotencyKey ?? ctx.idempotencyKey ?? undefined
+    const claim = await this.beginIdempotency(idempotencyKey, ctx, "embed", payloadHash)
+    if (claim.replay && (claim.replay as any).embeddings !== undefined) return claim.replay as unknown as EmbedResult
+    const request = await this.createRequest({
+      capability: "embed", ctx, model: input.model, provider: input.provider, idempotencyKey, payloadHash,
     })
-    const model = await this.modelFor(decision)
-    const key = this.cache.key({
-      tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null, provider: decision.provider,
-      model: decision.selected, parameters: {dimensions: input.dimensions, normalize: input.normalize}, input: text,
-    })
-    if (input.cache === true && this.config.cache.enabled) {
-      const hit = await this.cache.get(key, {tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null})
-      if (hit.hit && hit.entry) {
-        const payload = hit.entry.payload as any
-        return {
-          model: payload.model,
-          provider: payload.provider,
-          embeddings: payload.embeddings,
-          dimensions: payload.dimensions,
-          normalized: payload.normalized,
-          usage: payload.usage,
-          cost: {amount: 0, currency: this.config.usage.currency, priceFingerprint: ""},
-          cached: true,
+    try {
+      const {decision} = await this.router.route({
+        capability: "embed",
+        provider: input.provider,
+        model: input.model,
+        prompt: text,
+        tenantId: ctx.tenantId,
+        requestId: request.id,
+        context: ctx,
+      })
+      await this.adapter.requests.update(request.id, {
+        routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
+      })
+      const model = await this.modelFor(decision)
+      const key = this.cache.key({
+        tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null, provider: decision.provider,
+        model: decision.selected, parameters: {dimensions: input.dimensions, normalize: input.normalize}, input: text,
+      })
+      if (input.cache === true && this.config.cache.enabled) {
+        const hit = await this.cache.get(key, {tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null})
+        if (hit.hit && hit.entry) {
+          await this.cache.verify(hit.entry)
+          const payload = hit.entry.payload as any
+          const avoidedCost = this.estimateModelCost(model.model, {inputTokens: payload.usage?.inputTokens ?? 0})
+          await this.usage.record({
+            requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId,
+            organizationId: ctx.organizationId, keyId: ctx.keyId,
+            provider: payload.provider ?? decision.provider, model: payload.model ?? decision.selected,
+            capability: "embed", inputTokens: payload.usage?.inputTokens ?? 0, outputTokens: 0,
+            latencyMs: Date.now() - started, status: "cached", amount: 0,
+            currency: this.config.usage.currency, priceFingerprint: payload.cost?.priceFingerprint ?? "",
+            avoidedCost,
+          })
+          await this.adapter.requests.update(request.id, {status: "succeeded"})
+          const hitResult: EmbedResult = {
+            model: payload.model,
+            provider: payload.provider,
+            embeddings: payload.embeddings,
+            dimensions: payload.dimensions,
+            normalized: payload.normalized,
+            usage: payload.usage,
+            cost: {amount: 0, currency: this.config.usage.currency, priceFingerprint: payload.cost?.priceFingerprint ?? ""},
+            cached: true,
+          }
+          await claim.commit(hitResult as any)
+          return hitResult
         }
       }
-    }
-    const call = await this.callWithFallback({
-      decision,
-      capability: "embed",
-      ctx,
-      work: async (candidate, provider) => this.providers.invoke(provider, "embed", adapter => adapter.embed!({
-        model: candidate.modelId,
-        input: input.input,
-        dimensions: input.dimensions,
-        normalize: input.normalize,
-      })),
-    })
-    const result = call.result
-    const cost = this.catalog.costOf(call.model, {inputTokens: result.usage.inputTokens, outputTokens: 0})
-    await this.usage.record({
-      requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, organizationId: ctx.organizationId, keyId: ctx.keyId,
-      provider: call.provider, model: call.model.name, capability: "embed",
-      inputTokens: result.usage.inputTokens, outputTokens: 0, latencyMs: Date.now() - started, status: "succeeded",
-      amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
-    })
-    await this.adapter.requests.update(request.id, {status: "succeeded"})
-    if (input.cache === true && this.config.cache.enabled) {
-      await this.cache.set({
-        key, tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null, provider: call.provider,
-        model: call.model.name, text,
-        payload: {
-          model: call.model.name, provider: call.provider, embeddings: result.embeddings,
-          dimensions: result.dimensions, normalized: result.normalized, usage: result.usage,
-        },
+      const reservations = await this.reserveUsage(ctx, request.id, {
+        cost: this.estimateModelCost(model.model, {inputTokens: inputTokensEstimate}),
+        tokens: inputTokensEstimate,
       })
-    }
-    return {
-      model: call.model.name,
-      provider: call.provider,
-      embeddings: result.embeddings,
-      dimensions: result.dimensions,
-      normalized: result.normalized,
-      usage: result.usage,
-      cost,
-      cached: false,
+      let call
+      try {
+        call = await this.callWithFallback({
+          decision,
+          capability: "embed",
+          ctx,
+          work: async (candidate, provider) => this.providers.invoke(provider, "embed", adapter => adapter.embed!({
+            model: candidate.modelId,
+            input: input.input,
+            dimensions: input.dimensions,
+            normalize: input.normalize,
+          })),
+        })
+      } catch (error) {
+        await this.usage.refund(reservations)
+        throw error
+      }
+      const result = call.result
+      const cost = this.catalog.costOf(call.model, {inputTokens: result.usage.inputTokens, outputTokens: 0})
+      await this.usage.settle(reservations, request.id, {cost: cost.amount, tokens: result.usage.inputTokens})
+      await this.usage.record({
+        requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, organizationId: ctx.organizationId, keyId: ctx.keyId,
+        provider: call.provider, model: call.model.name, capability: "embed",
+        inputTokens: result.usage.inputTokens, outputTokens: 0, latencyMs: Date.now() - started, status: "succeeded",
+        amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
+      })
+      await this.adapter.requests.update(request.id, {status: "succeeded"})
+      if (input.cache === true && this.config.cache.enabled) {
+        await this.cache.set({
+          key, tenantId: ctx.tenantId, principalScope: ctx.principalId ?? null, provider: call.provider,
+          model: call.model.name, text,
+          payload: {
+            model: call.model.name, provider: call.provider, embeddings: result.embeddings,
+            dimensions: result.dimensions, normalized: result.normalized, usage: result.usage, cost,
+          },
+        })
+      }
+      const final: EmbedResult = {
+        model: call.model.name,
+        provider: call.provider,
+        embeddings: result.embeddings,
+        dimensions: result.dimensions,
+        normalized: result.normalized,
+        usage: result.usage,
+        cost,
+        cached: false,
+      }
+      await claim.commit(final as any)
+      return final
+    } catch (error) {
+      await claim.abort()
+      const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
+      throw aiError
     }
   }
 
   async rerank(input: RerankInput, ctx: AiContext = {}): Promise<{model: string; provider: string; results: RerankResponse["results"]; cost: {amount: number; currency: string; priceFingerprint: string}}> {
     const started = Date.now()
-    const request = await this.createRequest({capability: "rerank", ctx, model: input.model, provider: input.provider})
-    const {decision} = await this.router.route({
-      capability: "rerank", provider: input.provider, model: input.model,
-      prompt: `${input.query}\n${input.documents.join("\n")}`, tenantId: ctx.tenantId, requestId: request.id, context: ctx,
+    const inputTokensEstimate = estimateTokens(input.query) + input.documents.reduce((total, document) => total + estimateTokens(document), 0)
+    const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
+    const idempotencyKey = input.idempotencyKey ?? ctx.idempotencyKey ?? undefined
+    const claim = await this.beginIdempotency(idempotencyKey, ctx, "rerank", payloadHash)
+    if (claim.replay && (claim.replay as any).results !== undefined) return claim.replay as any
+    const request = await this.createRequest({
+      capability: "rerank", ctx, model: input.model, provider: input.provider, idempotencyKey, payloadHash,
     })
-    const call = await this.callWithFallback({
-      decision, capability: "rerank", ctx,
-      work: async (candidate, provider) => this.providers.invoke(provider, "rerank", adapter => adapter.rerank!({
-        model: candidate.modelId, query: input.query, documents: input.documents, topN: input.topN,
-      })),
-    })
-    const cost = this.catalog.costOf(call.model, {inputTokens: call.result.usage.inputTokens, outputTokens: 0})
-    await this.usage.record({
-      requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, provider: call.provider,
-      model: call.model.name, capability: "rerank", inputTokens: call.result.usage.inputTokens, outputTokens: 0,
-      latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
-    })
-    await this.adapter.requests.update(request.id, {status: "succeeded"})
-    return {model: call.model.name, provider: call.provider, results: call.result.results, cost}
+    try {
+      const {decision} = await this.router.route({
+        capability: "rerank", provider: input.provider, model: input.model,
+        prompt: `${input.query}\n${input.documents.join("\n")}`, tenantId: ctx.tenantId, requestId: request.id, context: ctx,
+      })
+      await this.adapter.requests.update(request.id, {
+        routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
+      })
+      const model = await this.modelFor(decision)
+      const reservations = await this.reserveUsage(ctx, request.id, {
+        cost: this.estimateModelCost(model.model, {inputTokens: inputTokensEstimate}),
+        tokens: inputTokensEstimate,
+      })
+      let call
+      try {
+        call = await this.callWithFallback({
+          decision, capability: "rerank", ctx,
+          work: async (candidate, provider) => this.providers.invoke(provider, "rerank", adapter => adapter.rerank!({
+            model: candidate.modelId, query: input.query, documents: input.documents, topN: input.topN,
+          })),
+        })
+      } catch (error) {
+        await this.usage.refund(reservations)
+        throw error
+      }
+      const cost = this.catalog.costOf(call.model, {inputTokens: call.result.usage.inputTokens, outputTokens: 0})
+      await this.usage.settle(reservations, request.id, {cost: cost.amount, tokens: call.result.usage.inputTokens})
+      await this.usage.record({
+        requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, organizationId: ctx.organizationId, keyId: ctx.keyId,
+        provider: call.provider, model: call.model.name, capability: "rerank", inputTokens: call.result.usage.inputTokens, outputTokens: 0,
+        latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
+      })
+      await this.adapter.requests.update(request.id, {status: "succeeded"})
+      const result = {model: call.model.name, provider: call.provider, results: call.result.results, cost}
+      await claim.commit(result as any)
+      return result
+    } catch (error) {
+      await claim.abort()
+      const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
+      throw aiError
+    }
   }
 
   async transcribe(input: {provider?: string; model?: string; audio: {url?: string; base64?: string; storageRef?: string}; language?: string; timestamps?: boolean; diarization?: boolean}, ctx: AiContext = {}) {
@@ -870,40 +1071,115 @@ export class Gateway {
 
   private async multimodal(capability: "transcribe" | "speech" | "image", input: any, ctx: AiContext): Promise<any> {
     const started = Date.now()
-    const request = await this.createRequest({capability, ctx, model: input.model, provider: input.provider})
     const prompt = capability === "image" ? input.prompt : capability === "speech" ? input.text : "audio"
-    const {decision} = await this.router.route({
-      capability, provider: input.provider, model: input.model, prompt,
-      tenantId: ctx.tenantId, requestId: request.id, context: ctx,
+    const inputTokensEstimate = estimateTokens(prompt)
+    const estimatedUnits = capability === "image"
+      ? input.n ?? 1
+      : capability === "speech"
+        ? String(input.text ?? "").length
+        : 1
+    const payloadHash = hashJson({capability, input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
+    const idempotencyKey = input.idempotencyKey ?? ctx.idempotencyKey ?? undefined
+    const claim = await this.beginIdempotency(idempotencyKey, ctx, capability, payloadHash)
+    if (claim.replay && (claim.replay as any).provider !== undefined) return claim.replay
+    const request = await this.createRequest({
+      capability, ctx, model: input.model, provider: input.provider, idempotencyKey, payloadHash,
     })
-    const call = await this.callWithFallback<any>({
-      decision, capability, ctx,
-      work: async (candidate, provider) => this.providers.invoke<any>(provider, capability, adapter => {
-        if (capability === "image") return adapter.image!({model: candidate.modelId, ...input})
-        if (capability === "speech") return adapter.speech!({model: candidate.modelId, ...input})
-        return adapter.transcribe!({model: candidate.modelId, ...input})
-      }),
-    })
-    const units = (call.result.usage as any).units ?? 0
-    const cost = this.catalog.costOf(call.model, {inputTokens: call.result.usage.inputTokens, outputTokens: call.result.usage.outputTokens, units})
-    await this.usage.record({
-      requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, provider: call.provider,
-      model: call.model.name, capability, inputTokens: call.result.usage.inputTokens, outputTokens: call.result.usage.outputTokens,
-      units, latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
-    })
-    await this.adapter.requests.update(request.id, {status: "succeeded"})
-    return {...call.result, provider: call.provider, cost}
+    try {
+      const {decision} = await this.router.route({
+        capability, provider: input.provider, model: input.model, prompt,
+        tenantId: ctx.tenantId, requestId: request.id, context: ctx,
+      })
+      await this.adapter.requests.update(request.id, {
+        routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
+      })
+      const model = await this.modelFor(decision)
+      const reservations = await this.reserveUsage(ctx, request.id, {
+        cost: this.estimateModelCost(model.model, {units: estimatedUnits}),
+        tokens: inputTokensEstimate,
+      })
+      let call
+      try {
+        call = await this.callWithFallback<any>({
+          decision, capability, ctx,
+          work: async (candidate, provider) => this.providers.invoke<any>(provider, capability, adapter => {
+            if (capability === "image") return adapter.image!({model: candidate.modelId, ...input})
+            if (capability === "speech") return adapter.speech!({model: candidate.modelId, ...input})
+            return adapter.transcribe!({model: candidate.modelId, ...input})
+          }),
+        })
+      } catch (error) {
+        await this.usage.refund(reservations)
+        throw error
+      }
+      const units = (call.result.usage as any).units ?? 0
+      const cost = this.catalog.costOf(call.model, {inputTokens: call.result.usage.inputTokens, outputTokens: call.result.usage.outputTokens, units})
+      await this.usage.settle(reservations, request.id, {
+        cost: cost.amount, tokens: call.result.usage.inputTokens + call.result.usage.outputTokens,
+      })
+      await this.usage.record({
+        requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, organizationId: ctx.organizationId, keyId: ctx.keyId,
+        provider: call.provider, model: call.model.name, capability,
+        inputTokens: call.result.usage.inputTokens, outputTokens: call.result.usage.outputTokens,
+        units, latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
+      })
+      await this.adapter.requests.update(request.id, {status: "succeeded"})
+      const result = {...call.result, provider: call.provider, cost}
+      await claim.commit(result as any)
+      return result
+    } catch (error) {
+      await claim.abort()
+      const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
+      throw aiError
+    }
   }
 
-  async moderate(input: {text: string; model?: string; provider?: string}, ctx: AiContext = {}): Promise<{flagged: boolean; categories: Record<string, boolean>; scores: Record<string, number>; provider: string; model: string}> {
-    const request = await this.createRequest({capability: "moderate", ctx, model: input.model, provider: input.provider})
-    const {decision} = await this.router.route({capability: "moderate", provider: input.provider, model: input.model, prompt: input.text, tenantId: ctx.tenantId, requestId: request.id, context: ctx})
-    const call = await this.callWithFallback({
-      decision, capability: "moderate", ctx,
-      work: async (candidate, provider) => this.providers.invoke(provider, "moderate", adapter => adapter.moderate!({model: candidate.modelId, input: input.text})),
+  async moderate(input: {text: string; model?: string; provider?: string; idempotencyKey?: string}, ctx: AiContext = {}): Promise<{flagged: boolean; categories: Record<string, boolean>; scores: Record<string, number>; provider: string; model: string}> {
+    const started = Date.now()
+    const inputTokensEstimate = estimateTokens(input.text)
+    const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
+    const idempotencyKey = input.idempotencyKey ?? ctx.idempotencyKey ?? undefined
+    const claim = await this.beginIdempotency(idempotencyKey, ctx, "moderate", payloadHash)
+    if (claim.replay && (claim.replay as any).flagged !== undefined) return claim.replay as any
+    const request = await this.createRequest({
+      capability: "moderate", ctx, model: input.model, provider: input.provider, idempotencyKey, payloadHash,
     })
-    await this.adapter.requests.update(request.id, {status: "succeeded"})
-    return {...call.result, provider: call.provider, model: call.model.name}
+    try {
+      const {decision} = await this.router.route({capability: "moderate", provider: input.provider, model: input.model, prompt: input.text, tenantId: ctx.tenantId, requestId: request.id, context: ctx})
+      const model = await this.modelFor(decision)
+      const reservations = await this.reserveUsage(ctx, request.id, {
+        cost: this.estimateModelCost(model.model, {inputTokens: inputTokensEstimate}),
+        tokens: inputTokensEstimate,
+      })
+      let call
+      try {
+        call = await this.callWithFallback({
+          decision, capability: "moderate", ctx,
+          work: async (candidate, provider) => this.providers.invoke(provider, "moderate", adapter => adapter.moderate!({model: candidate.modelId, input: input.text})),
+        })
+      } catch (error) {
+        await this.usage.refund(reservations)
+        throw error
+      }
+      const cost = this.catalog.costOf(call.model, {inputTokens: call.result.usage.inputTokens, outputTokens: 0})
+      await this.usage.settle(reservations, request.id, {cost: cost.amount, tokens: call.result.usage.inputTokens})
+      await this.usage.record({
+        requestId: request.id, tenantId: ctx.tenantId, principalId: ctx.principalId, organizationId: ctx.organizationId, keyId: ctx.keyId,
+        provider: call.provider, model: call.model.name, capability: "moderate",
+        inputTokens: call.result.usage.inputTokens, outputTokens: 0,
+        latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
+      })
+      await this.adapter.requests.update(request.id, {status: "succeeded"})
+      const result = {...call.result, provider: call.provider, model: call.model.name}
+      await claim.commit(result as any)
+      return result
+    } catch (error) {
+      await claim.abort()
+      const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
+      await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
+      throw aiError
+    }
   }
 
   async explain(input: {capability?: AiRequest["capability"]; provider?: string; model?: string; prompt?: string}, ctx: AiContext = {}): Promise<RouteDecision> {
