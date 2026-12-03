@@ -39,6 +39,10 @@ describe("usage, quotas and cost", () => {
     const again = await ai.usage.reserve({}, "req-refund", {cost: 2})
     await ai.usage.refund(again)
     expect((await ai.usage.listQuotas())[0].used).toBe(1)
+    const expiring = await ai.usage.reserve({}, "req-expire", {cost: 2})
+    await ai.usage.refund(expiring, "expired")
+    expect((await ai.adapter.reservations.findById(expiring[0].id))?.status).toBe("expired")
+    expect((await ai.usage.listQuotas())[0].used).toBe(1)
   })
 
   it("records append-only usage and reconciles within tolerance", async () => {
@@ -51,6 +55,9 @@ describe("usage, quotas and cost", () => {
     expect(record.amount).toBe(0.0001)
     expect(await ai.usage.reconcile("req-usage", 0.0001)).toBe("matched")
     await expect(ai.usage.reconcile("req-usage", 0.001)).rejects.toMatchObject({code: "AI-6006_RECONCILIATION_MISMATCH"})
+    const stored = await ai.adapter.usageRecords.findById(record.id)
+    expect(stored?.reconciled).toBe("pending")
+    expect((await ai.adapter.auditRecords.findMany({type: "ai.usage.reconciled"})).length).toBe(2)
   })
 
   it("exports chargeback and forecasts cost", async () => {

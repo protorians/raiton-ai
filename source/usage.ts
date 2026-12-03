@@ -149,6 +149,7 @@ export class UsageService {
           reservations.push(await this.adapter.reservations.create({
             requestId,
             tenantId: ctx.tenantId ?? null,
+            quotaId: quota.id,
             dimension: "cost",
             amount,
             currency: this.config.usage.currency,
@@ -167,6 +168,7 @@ export class UsageService {
           reservations.push(await this.adapter.reservations.create({
             requestId,
             tenantId: ctx.tenantId ?? null,
+            quotaId: quota.id,
             dimension: "tokens",
             amount,
             currency: this.config.usage.currency,
@@ -184,12 +186,10 @@ export class UsageService {
   async settle(reservations: BudgetReservation[], requestId: string, actual: {cost?: number; tokens?: number} = {}): Promise<void> {
     if (reservations.length === 0) return
     await this.adapter.transaction(async () => {
-      const quotas = await this.adapter.quotas.findMany()
       for (const reservation of reservations) {
-        const quota = quotas.find(candidate =>
-          candidate.dimension === reservation.dimension
-          && (reservation.tenantId ? candidate.tenantId === reservation.tenantId : true),
-        )
+        const quota = reservation.quotaId
+          ? await this.adapter.quotas.findById(reservation.quotaId)
+          : await this.adapter.quotas.findOne({dimension: reservation.dimension, ...(reservation.tenantId ? {tenantId: reservation.tenantId} : {})})
         const actualAmount = reservation.dimension === "cost" ? actual.cost ?? reservation.amount : actual.tokens ?? reservation.amount
         if (quota) {
           const used = Math.max(0, quota.used - reservation.amount + actualAmount)
@@ -203,14 +203,15 @@ export class UsageService {
     })
   }
 
-  async refund(reservations: BudgetReservation[]): Promise<void> {
+  async refund(reservations: BudgetReservation[], status: "refunded" | "expired" = "refunded"): Promise<void> {
     if (reservations.length === 0) return
     await this.adapter.transaction(async () => {
-      const quotas = await this.adapter.quotas.findMany()
       for (const reservation of reservations) {
-        const quota = quotas.find(candidate => candidate.dimension === reservation.dimension)
+        const quota = reservation.quotaId
+          ? await this.adapter.quotas.findById(reservation.quotaId)
+          : await this.adapter.quotas.findOne({dimension: reservation.dimension})
         if (quota) await this.adapter.quotas.update(quota.id, {used: Math.max(0, quota.used - reservation.amount)})
-        await this.adapter.reservations.update(reservation.id, {status: "refunded", settledAmount: 0})
+        await this.adapter.reservations.update(reservation.id, {status, settledAmount: 0})
       }
     })
   }
@@ -248,7 +249,20 @@ export class UsageService {
     if (!record) throw new AiError(AI_ERRORS.RECONCILIATION_MISMATCH, {requestId, reason: "missing-usage"})
     const delta = record.amount === 0 ? 0 : Math.abs(record.amount - providerAmount) / record.amount
     const status = delta <= tolerance ? "matched" : "mismatch"
-    await this.adapter.usageRecords.update(record.id, {reconciled: status})
+    // Usage records are append-only: the reconciliation proof is an audit
+    // record, never a mutation of the original consumption.
+    await this.adapter.auditRecords.create({
+      type: "ai.usage.reconciled",
+      actorId: null,
+      tenantId: record.tenantId ?? null,
+      resource: requestId,
+      decision: status,
+      correlationId: requestId,
+      beforeHash: null,
+      afterHash: null,
+      occurredAt: new Date().toISOString(),
+      metadata: {local: record.amount, provider: providerAmount, delta, product: record.model},
+    })
     if (status === "mismatch") {
       throw new AiError(AI_ERRORS.RECONCILIATION_MISMATCH, {requestId, local: record.amount, provider: providerAmount, delta})
     }

@@ -25,11 +25,10 @@ export class AiMaintenanceScheduler {
     const ai = AiRuntime.current
     if (!ai) return
     const now = Date.now()
-    for (const reservation of await ai.adapter.reservations.findMany({status: "reserved"})) {
-      if (Date.parse(reservation.expiresAt) <= now) {
-        await ai.adapter.reservations.update(reservation.id, {status: "expired"})
-      }
-    }
+    const expired = (await ai.adapter.reservations.findMany({status: "reserved"}))
+      .filter(reservation => Date.parse(reservation.expiresAt) <= now)
+    // Expiring a reservation must return its quota units, not leak them.
+    await ai.usage.refund(expired, "expired")
   }
 
   @Every("1h", {name: "ai:retention"})
@@ -55,7 +54,7 @@ export class AiMaintenanceScheduler {
   async pruneCache(): Promise<void> {
     const ai = AiRuntime.current
     if (!ai || !ai.config.cache.enabled) return
-    await ai.cache.invalidate({})
+    await ai.cache.pruneExpired()
   }
 }
 
