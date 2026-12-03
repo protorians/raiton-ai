@@ -32,19 +32,21 @@ const INJECTION_PATTERNS = [
   /\[\[.*?\]\].*?(instruction|ignore)/i,
 ]
 
-const DEFAULT_POLICY: Omit<GuardrailPolicy, "id" | "createdAt" | "updatedAt"> = {
-  name: "default",
-  version: 1,
-  scope: {},
-  rules: [
-    {type: "pii", enabled: true, action: "mask"},
-    {type: "injection", enabled: true, action: "block"},
-    {type: "moderation", enabled: true, action: "block"},
-    {type: "output-schema", enabled: true, action: "block"},
-  ],
-  failureMode: "fail-closed",
-  mode: "enforce",
-  signedHash: null,
+function defaultPolicy(config: AiModuleConfig): Omit<GuardrailPolicy, "id" | "createdAt" | "updatedAt"> {
+  return {
+    name: "default",
+    version: 1,
+    scope: {},
+    rules: [
+      {type: "pii", enabled: true, action: config.guardrails.pii},
+      {type: "injection", enabled: true, action: config.guardrails.injection},
+      {type: "moderation", enabled: true, action: config.guardrails.moderation},
+      {type: "output-schema", enabled: true, action: config.guardrails.outputSchema},
+    ],
+    failureMode: config.guardrails.failClosed ? "fail-closed" : "fail-open",
+    mode: "enforce",
+    signedHash: null,
+  }
 }
 
 export interface GuardrailInput {
@@ -84,7 +86,8 @@ export class GuardrailService {
 
   async seed(): Promise<void> {
     if (await this.adapter.guardrailPolicies.count() > 0) return
-    await this.adapter.guardrailPolicies.create({...DEFAULT_POLICY, signedHash: hashJson(DEFAULT_POLICY)})
+    const policy = defaultPolicy(this.config)
+    await this.adapter.guardrailPolicies.create({...policy, signedHash: hashJson(policy)})
   }
 
   async definePolicy(input: Omit<GuardrailPolicy, "id" | "createdAt" | "updatedAt" | "signedHash">): Promise<GuardrailPolicy> {
