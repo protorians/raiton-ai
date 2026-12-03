@@ -3,6 +3,10 @@ import type {Command} from "commander"
 import {AiCliService, type CliResult} from "../cli/service.ts"
 
 function emit(result: CliResult, options: Record<string, any> = {}): void {
+  if (result.streamed && !options.json && !options.ci) {
+    process.exitCode = result.code
+    return
+  }
   if (result.data !== undefined) {
     if (options.json || options.ci) {
       process.stdout.write(JSON.stringify({code: result.code, ...((result.data && typeof result.data === "object") ? result.data as object : {result: result.data})}) + "\n")
@@ -82,7 +86,13 @@ export default class AiCommand extends AiDomainCommand {
     })
 
     this.define(ai, "generate", "Génère contrats, migration, manifeste et exemples", command => {
-      command.option("--dry-run").option("--json").action((cmd: Command) => this.done(this.service.generate(this.options(cmd)), this.options(cmd)))
+      command.option("--orm <orm>", "prisma, drizzle, typeorm, kysely, sequelize, generic")
+        .option("--dialect <dialect>", "postgres, mysql, sqlite")
+        .option("--entity <name>", "Limiter à une entité canonique")
+        .option("--artifacts <liste>", "schema, model, repository, adapter, migration…")
+        .option("--out <dir>", "Répertoire de sortie")
+        .option("--dry-run").option("--json")
+        .action((cmd: Command) => this.done(this.service.generate(this.options(cmd)), this.options(cmd)))
     })
 
     this.define(ai, "add", "Active une ou plusieurs capacités", command => {

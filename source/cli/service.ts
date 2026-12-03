@@ -19,11 +19,14 @@ import {MemoryAiAdapter} from "../adapters/memory.ts"
 import {AiRuntime, createAiKernel, type AiKernel} from "../kernel.ts"
 import {AiError, isAiError, AI_ERRORS} from "../errors.ts"
 import {CAPABILITY_DEFINITIONS} from "../types.ts"
+import {applyPlan, buildPlan, type EntityArtifact} from "../persistence/generator.ts"
 
 export interface CliResult {
   code: number
   data?: unknown
   message?: string
+  /** Text was already written to stdout by a streaming command. */
+  streamed?: boolean
 }
 
 const EXIT = {success: 0, usage: 1, prerequisite: 2, conflict: 3, diagnostic: 4, refused: 5, internal: 10}
@@ -342,7 +345,47 @@ export class AiCliService {
     try {
       if (!options.text && !options.prompt) return result(EXIT.usage, {error: true, code: "AI_PROMPT_REQUIRED"}, "Indiquez un texte à envoyer.")
       const kernel = await cliKernel(this.workdir)
-      const response = await kernel.gateway.chat(this.chatInput(options), {tenantId: options.tenant})
+      const input = this.chatInput(options)
+      const ctx = {tenantId: options.tenant}
+      if (boolean(options.dryRun)) {
+        const decision = await kernel.gateway.explain({
+          capability: "chat",
+          provider: input.provider,
+          model: input.model,
+          prompt: input.prompt ?? "",
+        }, ctx)
+        return result(EXIT.success, {dryRun: true, route: decision, estimatedCost: decision.estimatedCost, currency: decision.currency}, [
+          "Dry-run — aucun appel fournisseur.",
+          `Sélection: ${decision.selected} (${decision.provider})`,
+          `Raison: ${decision.reason}`,
+          `Coût estimé: ${decision.estimatedCost} ${decision.currency}`,
+          `Fallback: ${decision.fallback.join(", ") || "aucun"}`,
+        ].join("\n"))
+      }
+      if (boolean(options.stream)) {
+        const stream = await kernel.gateway.chatStream(input, ctx)
+        let content = ""
+        const events: Array<{id: string; type: string}> = []
+        for await (const event of stream.events) {
+          events.push({id: event.id, type: event.type})
+          if (event.type === "delta") {
+            const delta = String((event.data as any).content ?? "")
+            content += delta
+            if (!boolean(options.json) && !boolean(options.ci)) process.stdout.write(delta)
+          }
+        }
+        const payload = {
+          content,
+          sessionId: stream.sessionId,
+          requestId: stream.requestId,
+          route: stream.route,
+          events,
+        }
+        if (boolean(options.json) || boolean(options.ci)) return result(EXIT.success, payload)
+        process.stdout.write("\n")
+        return {...result(EXIT.success, payload), streamed: true}
+      }
+      const response = await kernel.gateway.chat(input, ctx)
       const lines = [response.content]
       if (boolean(options.explain)) {
         lines.push("", "Route:")
@@ -664,8 +707,30 @@ export class AiCliService {
   async generate(options: Record<string, any> = {}): Promise<CliResult> {
     try {
       const config = await loadResolvedConfig(this.workdir)
-      const files = this.writeArtifacts(config, "generated")
-      return result(EXIT.success, {files, contractVersion: CONTRACT_VERSION}, `Génération terminée: ${files.length} fichier(s).`)
+      const artifacts = options.artifacts ? list(options.artifacts) as EntityArtifact[] : undefined
+      const generation = {
+        workdir: this.workdir,
+        orm: (options.orm ?? config.persistence.orm ?? "generic") as any,
+        dialect: (options.dialect ?? config.persistence.dialect ?? "postgres") as any,
+        capabilities: config.capabilities,
+        tablePrefix: config.persistence.tablePrefix,
+        artifacts,
+        entity: options.entity,
+        out: options.out,
+      }
+      const plan = buildPlan(generation)
+      const dryRun = boolean(options.dryRun)
+      if (!dryRun) this.writeArtifacts(config, "generated")
+      const applied = applyPlan(generation, plan, dryRun)
+      const files = plan.files.map(file => file.path)
+      return result(EXIT.success, {
+        entities: plan.entities,
+        files,
+        applied: applied.applied,
+        skipped: applied.skipped,
+        dryRun,
+        contractVersion: CONTRACT_VERSION,
+      }, `${dryRun ? "Plan" : "Génération"} terminé: ${plan.entities.length} entité(s), ${plan.files.length} fichier(s).`)
     } catch (error) {
       return errorResult(error)
     }

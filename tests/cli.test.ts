@@ -77,4 +77,38 @@ describe("CLI golden path", () => {
     const removed = await service.remove(["cache"])
     expect((removed.data as any).capabilities).not.toContain("cache")
   })
+
+  it("generates ORM artifacts and a full adapter from the CLI", async () => {
+    const workdir = project()
+    const service = new AiCliService(workdir)
+    await service.init({preset: "fake", yes: true})
+    const generated = await service.generate({orm: "prisma", dialect: "postgres", entity: "AiProvider", json: true})
+    expect(generated.code).toBe(0)
+    expect(fs.existsSync(path.join(workdir, "source/ai/persistence/prisma/adapter.ts"))).toBe(true)
+    expect(fs.existsSync(path.join(workdir, "source/ai/persistence/prisma/ai_provider.model.ts"))).toBe(true)
+    const manifest = JSON.parse(fs.readFileSync(path.join(workdir, "raiton-ai.persistence.json"), "utf-8"))
+    expect(manifest.entities.some((entity: any) => entity.name === "AiProvider")).toBe(true)
+    expect(manifest.adapter.path).toContain("adapter.ts")
+  })
+
+  it("honours --dry-run without calling the provider", async () => {
+    const workdir = project()
+    const service = new AiCliService(workdir)
+    await service.init({preset: "fake", yes: true})
+    const dry = await service.chat({text: "Bonjour", provider: "fake", dryRun: true, json: true})
+    expect(dry.code).toBe(0)
+    expect((dry.data as any).dryRun).toBe(true)
+    expect((dry.data as any).route.selected).toBe("fake-chat")
+  })
+
+  it("streams typed events and returns the assembled content", async () => {
+    const workdir = project()
+    const service = new AiCliService(workdir)
+    await service.init({preset: "fake", yes: true})
+    const streamed = await service.chat({text: "Bonjour", provider: "fake", stream: true, json: true})
+    expect(streamed.code).toBe(0)
+    expect((streamed.data as any).content).toContain("Bonjour")
+    expect((streamed.data as any).events.length).toBeGreaterThan(0)
+    expect((streamed.data as any).sessionId).toBeDefined()
+  })
 })
