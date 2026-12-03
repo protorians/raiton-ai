@@ -157,6 +157,7 @@ jobs:
         env:
           VERSION: ${{ steps.dist.outputs.version }}
           DIST_TAG: ${{ steps.dist.outputs.tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           current="$(npm view "@raiton/ai@$DIST_TAG" version 2>/dev/null || true)"
           if [ "$current" = "$VERSION" ]; then
@@ -174,8 +175,6 @@ jobs:
 
           npm dist-tag add "@raiton/ai@$VERSION" "$DIST_TAG"
           echo "::notice::Moved '$DIST_TAG' to $VERSION."
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   release:
     name: Create tag and GitHub release
