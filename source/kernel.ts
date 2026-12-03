@@ -35,6 +35,7 @@ export interface AiKernelOptions {
   validateSecrets?: boolean
   secretResolver?: SecretResolver
   onEvent?: (event: GatewayEvent) => void
+  publisher?: AiEventPublisher
 }
 
 export class AiKernel {
@@ -73,11 +74,11 @@ export class AiKernel {
     this.guardrails = new GuardrailService(adapter, config)
     this.streams = new StreamManager(adapter, config)
     this.governance = new GovernanceService(adapter, config, this.secrets)
-    this.events = new AiEventPublisher()
+    this.events = options.publisher ?? new AiEventPublisher()
     this.gateway = new Gateway(
       adapter, config, this.catalog, this.providers, this.router, this.usage, this.cache,
       this.prompts, this.tools, this.guardrails, this.streams, this.governance,
-      {onEvent: options.onEvent},
+      {onEvent: options.onEvent, publisher: this.events},
     )
     this.evals = new EvalService(adapter, this.gateway)
     this.experiments = new ExperimentService(adapter)

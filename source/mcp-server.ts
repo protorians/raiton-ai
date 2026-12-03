@@ -1,6 +1,7 @@
 import "reflect-metadata"
 import {McpArg, McpPrompt, McpResource, McpServer, McpTool} from "raiton/framework"
 import {AiRuntime} from "./kernel.ts"
+import {assertCapability} from "./capabilities.ts"
 
 function ai() {
   return AiRuntime.require()
@@ -121,6 +122,7 @@ export class AiMcpServer {
     annotations: {readOnlyHint: true},
   })
   async models() {
+    assertCapability(ai().config, "models", {surface: "mcp", operation: "ai.models"})
     return ai().catalog.list()
   }
 
@@ -131,6 +133,7 @@ export class AiMcpServer {
     annotations: {readOnlyHint: true},
   })
   async cost() {
+    assertCapability(ai().config, "usage", {surface: "mcp", operation: "ai.cost"})
     return ai().usage.summary()
   }
 
@@ -156,17 +159,20 @@ export class AiMcpServer {
   async prompt(
     @McpArg({name: "name", description: "Prompt name", required: false, schema: {type: "string"}}) name?: string,
   ) {
+    assertCapability(ai().config, "prompts", {surface: "mcp", operation: "ai.prompt"})
     return ai().prompts.list(name)
   }
 
   @McpResource({uri: "ai://models", name: "Models", description: "Signed model catalogue and prices.", mimeType: "application/json"})
   async modelsResource() {
+    assertCapability(ai().config, "models", {surface: "mcp", operation: "ai.models"})
     const models = await ai().catalog.list()
     return JSON.stringify(models)
   }
 
   @McpResource({uri: "ai://prompts", name: "Prompts", description: "Prompt versions and active channels.", mimeType: "application/json"})
   async promptsResource() {
+    assertCapability(ai().config, "prompts", {surface: "mcp", operation: "ai.prompt"})
     return JSON.stringify(await ai().prompts.list())
   }
 

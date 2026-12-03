@@ -37,6 +37,10 @@ import {StreamManager} from "./streaming.ts"
 import {GovernanceService} from "./governance.ts"
 import {hashJson, randomId} from "./utils/crypto.ts"
 import {estimateCost, estimateMessagesTokens, estimateTokens} from "./utils/tokens.ts"
+import {AiEventPublisher, AI_EVENTS} from "./events.ts"
+import {assertCapability} from "./capabilities.ts"
+import {AI_SCOPES, assertScopes, scopesForContract} from "./scopes.ts"
+import {metrics, withSpan} from "raiton/framework"
 
 export interface GatewayEvent {
   name: string
@@ -45,6 +49,7 @@ export interface GatewayEvent {
 
 export interface GatewayOptions {
   onEvent?: (event: GatewayEvent) => void
+  publisher?: AiEventPublisher
 }
 
 interface ResolvedModel {
@@ -83,11 +88,100 @@ export class Gateway {
     private readonly options: GatewayOptions = {},
   ) {}
 
-  private emit(name: string, payload: Record<string, unknown>): void {
+  private emit(name: string, payload: Record<string, unknown>, ctx: AiContext = {}): void {
     try {
       this.options.onEvent?.({name, payload})
     } catch {
       // Observability never breaks the data path.
+    }
+    const event = Object.values(AI_EVENTS).find(candidate => candidate.name === name)
+    if (event) void this.publish(event, payload, ctx)
+  }
+
+  private async publish(
+    event: {name: string; version: number},
+    payload: Record<string, unknown>,
+    ctx: AiContext = {},
+  ): Promise<void> {
+    if (!this.options.publisher) return
+    await this.options.publisher.publish(event, payload, {
+      tenantId: ctx.tenantId ?? undefined,
+      actorId: ctx.principalId ?? undefined,
+      correlationId: ctx.correlationId ?? undefined,
+    })
+  }
+
+  private recordOperation(input: {
+    capability: string
+    status: "succeeded" | "failed"
+    started: number
+    provider?: string
+    model?: string
+    cached?: boolean
+  }): void {
+    const labels = {
+      capability: input.capability,
+      status: input.status,
+      ...(input.provider ? {provider: input.provider} : {}),
+      ...(input.model ? {model: input.model} : {}),
+      ...(input.cached !== undefined ? {cached: input.cached} : {}),
+    }
+    metrics.increment("ai_requests_total", labels)
+    metrics.observe("ai_request_duration_seconds", (Date.now() - input.started) / 1000, labels)
+  }
+
+  private async traced<T>(
+    name: string,
+    attributes: Record<string, any>,
+    work: (span: any) => Promise<T>,
+    options: {record?: boolean} = {},
+  ): Promise<T> {
+    const started = Date.now()
+    let status: "succeeded" | "failed" = "failed"
+    try {
+      return await withSpan(name, async span => {
+        for (const [key, value] of Object.entries(attributes)) {
+          if (value !== undefined && value !== null) span.setAttribute(key, value)
+        }
+        const result = await work(span)
+        status = "succeeded"
+        return result
+      }, {attributes})
+    } finally {
+      if (options.record !== false) {
+        this.recordOperation({
+          capability: attributes.capability ?? "unknown",
+          status,
+          started,
+          provider: attributes.provider,
+          model: attributes.model,
+          cached: attributes.cached,
+        })
+      }
+    }
+  }
+
+  private async publishRoute(decision: RouteDecision, capability: string, ctx: AiContext): Promise<void> {
+    await this.publish(AI_EVENTS.AiRouteDecided, {
+      requestId: decision.requestId,
+      capability,
+      selected: decision.selected,
+      provider: decision.provider,
+      estimatedCost: decision.estimatedCost,
+      fallback: decision.fallback,
+    }, ctx)
+  }
+
+  private publishGuardrails(decisions: GuardrailDecision[], ctx: AiContext): void {
+    for (const decision of decisions) {
+      if (decision.allowed && decision.findings.length === 0) continue
+      void this.publish(AI_EVENTS.AiGuardrailTriggered, {
+        requestId: decision.requestId,
+        rule: decision.rule,
+        action: decision.action,
+        allowed: decision.allowed,
+        stage: decision.stage,
+      }, ctx)
     }
   }
 
@@ -215,6 +309,7 @@ export class Gateway {
 
   private async resolveTools(tools: ChatInput["tools"]): Promise<{names: string[]; definitions: ToolDefinition[]}> {
     if (!tools?.length) return {names: [], definitions: []}
+    assertCapability(this.config, "tools", {surface: "rest", operation: "ai.chat.tools"})
     const definitions: ToolDefinition[] = []
     for (const tool of tools) {
       if (typeof tool === "string") definitions.push(await this.tools.get(tool))
@@ -243,6 +338,7 @@ export class Gateway {
       if (messages.length === 0) throw new AiError(AI_ERRORS.PROMPT_RENDER_FAILED, {reason: "empty-prompt"})
       return {messages, outputSchema: input.responseSchema ?? null, toolNames: [], promptVersion: null, warnings: []}
     }
+    assertCapability(this.config, "prompts", {surface: "rest", operation: "ai.chat.prompt"})
     const version = await this.prompts.resolve(input.promptName, {
       version: input.promptVersion,
       tenantId: ctx.tenantId,
@@ -378,6 +474,24 @@ export class Gateway {
   }
 
   async chat(input: ChatInput, ctx: AiContext = {}): Promise<ChatResult> {
+    assertCapability(this.config, "routing", {surface: "rest", operation: "ai.chat"})
+    assertScopes(ctx, [AI_SCOPES.chat, AI_SCOPES.compat], {surface: "gateway", operation: "ai.chat", alternatives: true})
+    const attributes: Record<string, any> = {capability: "chat", tenantId: ctx.tenantId ?? undefined}
+    return this.traced("ai.chat", attributes, async span => {
+      const result = await this.chatOperation(input, ctx)
+      attributes.provider = result.provider
+      attributes.model = result.model
+      attributes.cached = result.cached
+      span.setAttribute("ai.request_id", result.requestId)
+      span.setAttribute("ai.provider", result.provider)
+      span.setAttribute("ai.model", result.model)
+      span.setAttribute("ai.cost", result.cost.amount)
+      span.setAttribute("ai.cached", result.cached)
+      return result
+    })
+  }
+
+  private async chatOperation(input: ChatInput, ctx: AiContext = {}): Promise<ChatResult> {
     const started = Date.now()
     const prompt = await this.promptMessages(input, ctx)
     const explicitTools = await this.resolveTools(input.tools)
@@ -425,6 +539,8 @@ export class Gateway {
         requestId: request.id,
         context: ctx,
       })
+      void this.publishRoute(decision, "chat", ctx)
+      this.publishGuardrails(inspected.decisions, ctx)
       await this.adapter.requests.update(request.id, {routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running"})
       const selected = await this.modelFor(decision)
 
@@ -490,6 +606,14 @@ export class Gateway {
             priceFingerprint: payload.cost?.priceFingerprint ?? "",
             avoidedCost: avoided,
           })
+          void this.publish(AI_EVENTS.AiCacheHit, {requestId: request.id, model: decision.selected, avoidedCost: avoided}, ctx)
+          void this.publish(AI_EVENTS.AiUsageRecorded, {
+            requestId: request.id,
+            model: decision.selected,
+            provider: decision.provider,
+            amount: 0,
+            currency: this.config.usage.currency,
+          }, ctx)
           await this.adapter.requests.update(request.id, {status: "succeeded"})
           const result: ChatResult = {
             id: payload.id,
@@ -624,6 +748,14 @@ export class Gateway {
         currency: cost.currency,
         priceFingerprint: cost.priceFingerprint,
       })
+      this.publishGuardrails(inspectedOutput.decisions, ctx)
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: request.id,
+        model: effectiveModel.name,
+        provider: effectiveProvider,
+        amount: cost.amount,
+        currency: cost.currency,
+      }, ctx)
       await this.adapter.completions.create({
         requestId: request.id,
         provider: effectiveProvider,
@@ -690,21 +822,37 @@ export class Gateway {
         requestId: request.id,
         provider: effectiveProvider,
         model: effectiveModel.name,
-        cost: cost.amount,
+        amount: cost.amount,
         currency: cost.currency,
-      })
+      }, ctx)
       return result
     } catch (error) {
       const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {cause: String((error as any)?.message ?? error)})
       // A failed call must not poison the key: a retry with the same payload is allowed.
       await claim.abort()
       await this.adapter.requests.update(request.id, {status: "failed", errorCode: aiError.code})
-      this.emit("ai.chat.failed", {requestId: request.id, code: aiError.code})
+      this.emit("ai.chat.failed", {requestId: request.id, code: aiError.code, provider: input.provider}, ctx)
       throw aiError
     }
   }
 
   async chatStream(input: ChatInput, ctx: AiContext = {}): Promise<{sessionId: string; requestId: string; events: AsyncIterable<StreamEvent>; route: RouteDecision}> {
+    assertCapability(this.config, "streaming", {surface: "rest", operation: "ai.chat.stream"})
+    assertScopes(ctx, scopesForContract("ai.chat.stream"), {surface: "gateway", operation: "ai.chat.stream", alternatives: true})
+    const attributes: Record<string, any> = {capability: "chat", stream: true, tenantId: ctx.tenantId ?? undefined}
+    return this.traced("ai.chat.stream", attributes, async span => {
+      const result = await this.chatStreamOperation(input, ctx)
+      attributes.provider = result.route.provider
+      attributes.model = result.route.selected
+      span.setAttribute("ai.request_id", result.requestId)
+      span.setAttribute("ai.session_id", result.sessionId)
+      span.setAttribute("ai.provider", result.route.provider)
+      span.setAttribute("ai.model", result.route.selected)
+      return result
+    }, {record: false})
+  }
+
+  private async chatStreamOperation(input: ChatInput, ctx: AiContext = {}): Promise<{sessionId: string; requestId: string; events: AsyncIterable<StreamEvent>; route: RouteDecision}> {
     const prompt = await this.promptMessages(input, ctx)
     const explicitTools = await this.resolveTools(input.tools)
     const toolNames = [...new Set([...prompt.toolNames, ...explicitTools.names])]
@@ -732,6 +880,8 @@ export class Gateway {
       requestId: request.id,
       context: ctx,
     })
+    void this.publishRoute(decision, "chat", ctx)
+    this.publishGuardrails(inspected.decisions, ctx)
     const model = await this.modelFor(decision)
     await this.guardProvider(decision.provider, "chat", ctx)
     const started = Date.now()
@@ -753,6 +903,8 @@ export class Gateway {
       throw aiError
     }
     const session = await this.streams.open(request.id, ctx)
+    const cancelController = new AbortController()
+    this.streams.register(session.id, cancelController)
     await this.adapter.requests.update(request.id, {
       routeDecisionId: decision.id, streamSessionId: session.id, model: decision.selected, provider: decision.provider, status: "running",
     })
@@ -779,6 +931,7 @@ export class Gateway {
       })),
       toolChoice: input.toolChoice,
       stream: true,
+      signal: cancelController.signal,
     })
     const guarded = (async function* (this: Gateway) {
       for await (const event of source) {
@@ -879,10 +1032,48 @@ export class Gateway {
       await this.adapter.requests.update(input.requestId, {
         status: terminal === "failed" ? "failed" : terminal === "cancelled" ? "cancelled" : "succeeded",
       })
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: input.requestId,
+        model: input.model.name,
+        provider: input.provider,
+        amount: cost.amount,
+        currency: cost.currency,
+      }, input.ctx)
+      this.emit(
+        terminal === "failed" ? "ai.chat.failed" : "ai.chat.completed",
+        terminal === "failed"
+          ? {requestId: input.requestId, code: AI_ERRORS.STREAM_DISCONNECTED.code, provider: input.provider}
+          : {requestId: input.requestId, provider: input.provider, model: input.model.name, amount: cost.amount, currency: cost.currency},
+        input.ctx,
+      )
+      this.recordOperation({
+        capability: "chat",
+        status: terminal === "failed" ? "failed" : "succeeded",
+        started: input.started,
+        provider: input.provider,
+        model: input.model.name,
+        cached: false,
+      })
     }
   }
 
   async embed(input: EmbedInput, ctx: AiContext = {}): Promise<EmbedResult> {
+    assertCapability(this.config, "models", {surface: "rest", operation: "ai.embed"})
+    assertScopes(ctx, [AI_SCOPES.embed, AI_SCOPES.compat], {surface: "gateway", operation: "ai.embed", alternatives: true})
+    const attributes: Record<string, any> = {capability: "embed", tenantId: ctx.tenantId ?? undefined}
+    return this.traced("ai.embed", attributes, async span => {
+      const result = await this.embedOperation(input, ctx)
+      attributes.provider = result.provider
+      attributes.model = result.model
+      attributes.cached = result.cached
+      span.setAttribute("ai.provider", result.provider)
+      span.setAttribute("ai.model", result.model)
+      span.setAttribute("ai.cached", result.cached)
+      return result
+    })
+  }
+
+  private async embedOperation(input: EmbedInput, ctx: AiContext = {}): Promise<EmbedResult> {
     const started = Date.now()
     const text = Array.isArray(input.input) ? input.input.join("\n") : input.input
     const inputTokensEstimate = (Array.isArray(input.input) ? input.input : [input.input])
@@ -904,6 +1095,7 @@ export class Gateway {
         requestId: request.id,
         context: ctx,
       })
+      void this.publishRoute(decision, "embed", ctx)
       await this.adapter.requests.update(request.id, {
         routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
       })
@@ -927,6 +1119,11 @@ export class Gateway {
             currency: this.config.usage.currency, priceFingerprint: payload.cost?.priceFingerprint ?? "",
             avoidedCost,
           })
+          void this.publish(AI_EVENTS.AiCacheHit, {requestId: request.id, model: decision.selected, avoidedCost}, ctx)
+          void this.publish(AI_EVENTS.AiUsageRecorded, {
+            requestId: request.id, model: payload.model ?? decision.selected,
+            provider: payload.provider ?? decision.provider, amount: 0, currency: this.config.usage.currency,
+          }, ctx)
           await this.adapter.requests.update(request.id, {status: "succeeded"})
           const hitResult: EmbedResult = {
             model: payload.model,
@@ -972,6 +1169,10 @@ export class Gateway {
         inputTokens: result.usage.inputTokens, outputTokens: 0, latencyMs: Date.now() - started, status: "succeeded",
         amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
       })
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: request.id, model: call.model.name, provider: call.provider,
+        amount: cost.amount, currency: cost.currency,
+      }, ctx)
       await this.adapter.requests.update(request.id, {status: "succeeded"})
       if (input.cache === true && this.config.cache.enabled) {
         await this.cache.set({
@@ -1004,6 +1205,20 @@ export class Gateway {
   }
 
   async rerank(input: RerankInput, ctx: AiContext = {}): Promise<{model: string; provider: string; results: RerankResponse["results"]; cost: {amount: number; currency: string; priceFingerprint: string}}> {
+    assertCapability(this.config, "models", {surface: "rest", operation: "ai.rerank"})
+    assertScopes(ctx, scopesForContract("ai.rerank"), {surface: "gateway", operation: "ai.rerank", alternatives: true})
+    const attributes: Record<string, any> = {capability: "rerank", tenantId: ctx.tenantId ?? undefined}
+    return this.traced("ai.rerank", attributes, async span => {
+      const result = await this.rerankOperation(input, ctx)
+      attributes.provider = result.provider
+      attributes.model = result.model
+      span.setAttribute("ai.provider", result.provider)
+      span.setAttribute("ai.model", result.model)
+      return result
+    })
+  }
+
+  private async rerankOperation(input: RerankInput, ctx: AiContext = {}): Promise<{model: string; provider: string; results: RerankResponse["results"]; cost: {amount: number; currency: string; priceFingerprint: string}}> {
     const started = Date.now()
     const inputTokensEstimate = estimateTokens(input.query) + input.documents.reduce((total, document) => total + estimateTokens(document), 0)
     const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
@@ -1018,6 +1233,7 @@ export class Gateway {
         capability: "rerank", provider: input.provider, model: input.model,
         prompt: `${input.query}\n${input.documents.join("\n")}`, tenantId: ctx.tenantId, requestId: request.id, context: ctx,
       })
+      void this.publishRoute(decision, "rerank", ctx)
       await this.adapter.requests.update(request.id, {
         routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
       })
@@ -1045,6 +1261,10 @@ export class Gateway {
         provider: call.provider, model: call.model.name, capability: "rerank", inputTokens: call.result.usage.inputTokens, outputTokens: 0,
         latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
       })
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: request.id, model: call.model.name, provider: call.provider,
+        amount: cost.amount, currency: cost.currency,
+      }, ctx)
       await this.adapter.requests.update(request.id, {status: "succeeded"})
       const result = {model: call.model.name, provider: call.provider, results: call.result.results, cost}
       await claim.commit(result as any)
@@ -1070,6 +1290,24 @@ export class Gateway {
   }
 
   private async multimodal(capability: "transcribe" | "speech" | "image", input: any, ctx: AiContext): Promise<any> {
+    assertCapability(this.config, "multimodal", {surface: "rest", operation: `ai.${capability}`})
+    assertScopes(ctx, scopesForContract(capability === "image" ? "ai.image" : capability === "speech" ? "ai.speech" : "ai.transcribe"), {
+      surface: "gateway",
+      operation: `ai.${capability}`,
+      alternatives: true,
+    })
+    const attributes: Record<string, any> = {capability, tenantId: ctx.tenantId ?? undefined}
+    return this.traced(`ai.${capability}`, attributes, async span => {
+      const result = await this.multimodalOperation(capability, input, ctx)
+      attributes.provider = result.provider
+      attributes.model = result.model
+      span.setAttribute("ai.provider", result.provider)
+      span.setAttribute("ai.model", result.model)
+      return result
+    })
+  }
+
+  private async multimodalOperation(capability: "transcribe" | "speech" | "image", input: any, ctx: AiContext): Promise<any> {
     const started = Date.now()
     const prompt = capability === "image" ? input.prompt : capability === "speech" ? input.text : "audio"
     const inputTokensEstimate = estimateTokens(prompt)
@@ -1090,6 +1328,7 @@ export class Gateway {
         capability, provider: input.provider, model: input.model, prompt,
         tenantId: ctx.tenantId, requestId: request.id, context: ctx,
       })
+      void this.publishRoute(decision, capability, ctx)
       await this.adapter.requests.update(request.id, {
         routeDecisionId: decision.id, model: decision.selected, provider: decision.provider, status: "running",
       })
@@ -1123,6 +1362,10 @@ export class Gateway {
         inputTokens: call.result.usage.inputTokens, outputTokens: call.result.usage.outputTokens,
         units, latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
       })
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: request.id, model: call.model.name, provider: call.provider,
+        amount: cost.amount, currency: cost.currency,
+      }, ctx)
       await this.adapter.requests.update(request.id, {status: "succeeded"})
       const result = {...call.result, provider: call.provider, cost}
       await claim.commit(result as any)
@@ -1136,6 +1379,20 @@ export class Gateway {
   }
 
   async moderate(input: {text: string; model?: string; provider?: string; idempotencyKey?: string}, ctx: AiContext = {}): Promise<{flagged: boolean; categories: Record<string, boolean>; scores: Record<string, number>; provider: string; model: string}> {
+    assertCapability(this.config, "guardrails", {surface: "rest", operation: "ai.moderate"})
+    assertScopes(ctx, scopesForContract("ai.moderate"), {surface: "gateway", operation: "ai.moderate", alternatives: true})
+    const attributes: Record<string, any> = {capability: "moderate", tenantId: ctx.tenantId ?? undefined}
+    return this.traced("ai.moderate", attributes, async span => {
+      const result = await this.moderateOperation(input, ctx)
+      attributes.provider = result.provider
+      attributes.model = result.model
+      span.setAttribute("ai.provider", result.provider)
+      span.setAttribute("ai.model", result.model)
+      return result
+    })
+  }
+
+  private async moderateOperation(input: {text: string; model?: string; provider?: string; idempotencyKey?: string}, ctx: AiContext = {}): Promise<{flagged: boolean; categories: Record<string, boolean>; scores: Record<string, number>; provider: string; model: string}> {
     const started = Date.now()
     const inputTokensEstimate = estimateTokens(input.text)
     const payloadHash = hashJson({input, ctx: {tenantId: ctx.tenantId, principalId: ctx.principalId}})
@@ -1147,6 +1404,7 @@ export class Gateway {
     })
     try {
       const {decision} = await this.router.route({capability: "moderate", provider: input.provider, model: input.model, prompt: input.text, tenantId: ctx.tenantId, requestId: request.id, context: ctx})
+      void this.publishRoute(decision, "moderate", ctx)
       const model = await this.modelFor(decision)
       const reservations = await this.reserveUsage(ctx, request.id, {
         cost: this.estimateModelCost(model.model, {inputTokens: inputTokensEstimate}),
@@ -1170,6 +1428,10 @@ export class Gateway {
         inputTokens: call.result.usage.inputTokens, outputTokens: 0,
         latencyMs: Date.now() - started, status: "succeeded", amount: cost.amount, currency: cost.currency, priceFingerprint: cost.priceFingerprint,
       })
+      void this.publish(AI_EVENTS.AiUsageRecorded, {
+        requestId: request.id, model: call.model.name, provider: call.provider,
+        amount: cost.amount, currency: cost.currency,
+      }, ctx)
       await this.adapter.requests.update(request.id, {status: "succeeded"})
       const result = {...call.result, provider: call.provider, model: call.model.name}
       await claim.commit(result as any)
@@ -1183,17 +1445,23 @@ export class Gateway {
   }
 
   async explain(input: {capability?: AiRequest["capability"]; provider?: string; model?: string; prompt?: string}, ctx: AiContext = {}): Promise<RouteDecision> {
+    assertCapability(this.config, "routing", {surface: "rest", operation: "ai.route.explain"})
+    assertScopes(ctx, scopesForContract("ai.route.explain"), {surface: "gateway", operation: "ai.route.explain", alternatives: true})
     const capability = input.capability ?? "chat"
-    const resolvedModel = input.model ? (await this.catalog.resolve(input.model)).name : undefined
-    const {decision} = await this.router.explain({
-      capability,
-      provider: input.provider,
-      model: resolvedModel,
-      prompt: input.prompt ?? "",
-      tenantId: ctx.tenantId,
-      requestId: randomId("explain"),
-      context: ctx,
+    return this.traced("ai.route.explain", {capability: "explain", tenantId: ctx.tenantId ?? undefined}, async span => {
+      const resolvedModel = input.model ? (await this.catalog.resolve(input.model)).name : undefined
+      const {decision} = await this.router.explain({
+        capability,
+        provider: input.provider,
+        model: resolvedModel,
+        prompt: input.prompt ?? "",
+        tenantId: ctx.tenantId,
+        requestId: randomId("explain"),
+        context: ctx,
+      })
+      span.setAttribute("ai.model", decision.selected)
+      span.setAttribute("ai.provider", decision.provider)
+      return decision
     })
-    return decision
   }
 }

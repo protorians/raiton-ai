@@ -11,6 +11,16 @@ import {AiRuntime, type AiKernel} from "./kernel.ts"
 import {loadProjectConfig, normalizeCapability, resolveAiConfig, validateCapabilityComposition, validateSecrets} from "./config.ts"
 import {AI_EVENTS} from "./events.ts"
 import {AiError, AI_ERRORS} from "./errors.ts"
+import {capabilitiesForPath} from "./capabilities.ts"
+
+function pathOf(context: any): string {
+  const raw = context?.req?.url ?? context?.req?.path ?? "/"
+  try {
+    return new URL(String(raw), "http://raiton.local").pathname
+  } catch {
+    return String(raw).split("?")[0]
+  }
+}
 
 let providedAdapter: AiAdapter | (() => AiAdapter) | null = null
 let lastKernel: AiKernel | null = null
@@ -111,6 +121,24 @@ export class AiPlugin {
           name: "@raiton/ai",
           capabilities: config.capabilities,
           adapter: kernel.adapter.name,
+        }
+        const pathname = pathOf(context)
+        const missing = capabilitiesForPath(pathname).filter(capability => !config.capabilities.includes(capability))
+        if (missing.length) {
+          // A disabled capability is dismantled at the edge: the route may be
+          // compiled but it is not reachable and never reaches a service.
+          context.reply.status(AI_ERRORS.CAPABILITY_DISABLED.status)
+          return context.reply.send({
+            error: true,
+            code: AI_ERRORS.CAPABILITY_DISABLED.code,
+            status: AI_ERRORS.CAPABILITY_DISABLED.status,
+            statusCode: AI_ERRORS.CAPABILITY_DISABLED.status,
+            message: AI_ERRORS.CAPABILITY_DISABLED.message,
+            retryable: false,
+            remediation: AI_ERRORS.CAPABILITY_DISABLED.remediation,
+            docsUrl: AI_ERRORS.CAPABILITY_DISABLED.docsUrl,
+            details: {capabilities: missing, surface: "rest"},
+          })
         }
         return next()
       })
