@@ -21,6 +21,8 @@ import type {
   TranscriptionResponse,
 } from "../types.ts"
 import {AiError, AI_ERRORS} from "../errors.ts"
+import {assertSafeEgressUrl} from "../config.ts"
+import {signAwsV4} from "../utils/aws.ts"
 import {estimateMessagesTokens, estimateTokens} from "../utils/tokens.ts"
 
 export interface HttpProviderOptions {
@@ -34,12 +36,15 @@ export interface HttpProviderOptions {
   region?: string
   apiVersion?: string
   residency?: string
+  accessKeyId?: string
+  secretAccessKey?: string
+  sessionToken?: string
   fetchImpl?: typeof fetch
 }
 
 const CAPS: Record<string, ProviderCapabilities> = {
   openai: {chat: true, embed: true, rerank: false, image: true, transcribe: true, speech: true, moderate: true, vision: true, tools: true, structuredOutputs: true, streaming: true},
-  mistral: {chat: true, embed: true, rerank: false, image: false, transcribe: false, speech: false, moderate: true, vision: false, tools: true, structuredOutputs: true, streaming: true},
+  mistral: {chat: true, embed: true, rerank: true, image: false, transcribe: false, speech: false, moderate: true, vision: false, tools: true, structuredOutputs: true, streaming: true},
   azure: {chat: true, embed: true, rerank: false, image: true, transcribe: true, speech: true, moderate: true, vision: true, tools: true, structuredOutputs: true, streaming: true},
   ollama: {chat: true, embed: true, rerank: false, image: false, transcribe: false, speech: false, moderate: false, vision: true, tools: true, structuredOutputs: true, streaming: true},
   "openai-compatible": {chat: true, embed: true, rerank: false, image: false, transcribe: false, speech: false, moderate: false, vision: true, tools: true, structuredOutputs: true, streaming: true},
@@ -51,6 +56,15 @@ const CAPS: Record<string, ProviderCapabilities> = {
 
 export function providerCapabilities(kind: ProviderKind): ProviderCapabilities {
   return CAPS[kind] ?? CAPS["openai-compatible"]
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined
+  const seconds = Number(value)
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds
+  const date = Date.parse(value)
+  if (!Number.isFinite(date)) return undefined
+  return Math.max(0, Math.ceil((date - Date.now()) / 1000))
 }
 
 function classify(status: number, body: unknown): AiError {
@@ -76,10 +90,27 @@ async function readBody(response: Response): Promise<unknown> {
   }
 }
 
-function authorizationHeader(options: HttpProviderOptions): Record<string, string> {
-  const key = options.apiKey ?? (options.apiKeyEnv ? process.env[options.apiKeyEnv] : undefined)
+function credential(options: HttpProviderOptions): string | undefined {
+  return options.apiKey ?? (options.apiKeyEnv ? process.env[options.apiKeyEnv] : undefined)
+}
+
+/** Provider-specific authentication. Secrets never appear in the URL. */
+function authHeaders(options: HttpProviderOptions): Record<string, string> {
+  const key = credential(options)
   if (!key) return {}
-  return {authorization: `Bearer ${key}`}
+  switch (options.kind) {
+    case "anthropic":
+      return {"x-api-key": key, "anthropic-version": options.apiVersion ?? "2023-06-01"}
+    case "google":
+      return {"x-goog-api-key": key}
+    case "azure":
+      return {"api-key": key}
+    case "bedrock":
+      // Bedrock requests are signed with AWS SigV4 by the host adapter.
+      return {}
+    default:
+      return {authorization: `Bearer ${key}`}
+  }
 }
 
 function joinUrl(base: string, path: string): string {
@@ -174,32 +205,102 @@ export class HttpProvider implements ProviderAdapter {
     this.residency = options.residency ?? "unknown"
   }
 
-  protected async request(path: string, init: RequestInit = {}): Promise<any> {
+  /** Classify an error response, preserving `Retry-After` when present. */
+  protected raise(status: number, body: unknown, headers?: Headers): never {
+    const error = classify(status, body)
+    const retryAfter = parseRetryAfter(headers?.get("retry-after") ?? null)
+    if (status === 429 && retryAfter !== undefined) {
+      throw new AiError(error, {...error.details, retryAfterSeconds: retryAfter})
+    }
+    throw error
+  }
+
+  /** Provider-specific path decoration (Azure appends its api-version). */
+  protected endpoint(path: string): string {
+    return path
+  }
+
+  protected async send(path: string, init: RequestInit = {}, json = true): Promise<Response> {
     const fetcher = this.options.fetchImpl ?? fetch
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 30_000)
+    const target = joinUrl(this.options.baseUrl, this.endpoint(path))
+    const headers: Record<string, string> = {
+      ...(json ? {"content-type": "application/json"} : {}),
+      ...authHeaders(this.options),
+      ...(this.options.headers ?? {}),
+      ...(init.headers as Record<string, string> ?? {}),
+    }
     try {
-      const response = await fetcher(joinUrl(this.options.baseUrl, path), {
+      if (this.options.kind === "bedrock") {
+        const url = new URL(target)
+        const region = this.options.region ?? /^bedrock(?:-runtime)?\.([^.]+)\./.exec(url.hostname)?.[1]
+        if (!region) {
+          throw new AiError(AI_ERRORS.CONFIG_INVALID, {
+            field: "region",
+            provider: this.name,
+            hint: "Définissez la région Bedrock (ex. us-east-1) pour signer les requêtes.",
+          })
+        }
+        const accessKeyId = this.options.accessKeyId ?? process.env.AWS_ACCESS_KEY_ID
+        const secretAccessKey = this.options.secretAccessKey ?? process.env.AWS_SECRET_ACCESS_KEY
+        if (!accessKeyId || !secretAccessKey) {
+          throw new AiError(AI_ERRORS.SECRET_MISSING, {
+            provider: this.name,
+            env: "AWS_ACCESS_KEY_ID",
+            hint: "Fournissez des credentials AWS via le resolver ou les variables AWS_*.",
+          })
+        }
+        const body = typeof init.body === "string" || init.body instanceof Uint8Array ? init.body : undefined
+        const signed = signAwsV4({
+          method: init.method ?? "GET",
+          url,
+          headers,
+          body,
+          region,
+          service: "bedrock",
+          accessKeyId,
+          secretAccessKey,
+          sessionToken: this.options.sessionToken ?? process.env.AWS_SESSION_TOKEN,
+        })
+        // `host` is signed but must be set by the runtime to avoid a mismatch.
+        const {host: _host, ...sendHeaders} = signed
+        Object.assign(headers, sendHeaders)
+      }
+      return await fetcher(target, {
         ...init,
-        headers: {
-          "content-type": "application/json",
-          ...authorizationHeader(this.options),
-          ...(this.options.headers ?? {}),
-          ...(init.headers as Record<string, string> ?? {}),
-        },
+        headers,
+        redirect: init.redirect ?? "manual",
         signal: controller.signal,
       })
-      const body = await readBody(response)
-      if (response.status >= 400) {
-        throw classify(response.status, body)
-      }
-      return body
     } catch (error: any) {
       if (error?.name === "AbortError") throw new AiError(AI_ERRORS.PROVIDER_TIMEOUT)
       throw error
     } finally {
       clearTimeout(timeout)
     }
+  }
+
+  protected async request(path: string, init: RequestInit = {}): Promise<any> {
+    const response = await this.send(path, init)
+    const body = await readBody(response)
+    if (response.status >= 300 && response.status < 400) {
+      throw new AiError(AI_ERRORS.SSRF_BLOCKED, {reason: "redirect-blocked", status: response.status, provider: this.name})
+    }
+    if (response.status >= 400) {
+      this.raise(response.status, body, response.headers)
+    }
+    // Some providers answer HTTP 200 with an error envelope.
+    if (body && typeof body === "object" && (body as any).error
+      && !("choices" in body) && !("data" in body) && !("candidates" in body)
+      && !("content" in body) && !("embedding" in body) && !("embeddings" in body)) {
+      throw new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {
+        provider: this.name,
+        status: response.status,
+        errorCode: (body as any).error?.code ?? (body as any).error?.type ?? "provider-error",
+      })
+    }
+    return body
   }
 
   async chat(request: ChatRequest): Promise<ChatResponse> {
@@ -246,7 +347,7 @@ export class HttpProvider implements ProviderAdapter {
     const fetcher = this.options.fetchImpl ?? fetch
     const response = await fetcher(joinUrl(this.options.baseUrl, "/chat/completions"), {
       method: "POST",
-      headers: {"content-type": "application/json", ...authorizationHeader(this.options), ...(this.options.headers ?? {})},
+      headers: {"content-type": "application/json", ...authHeaders(this.options), ...(this.options.headers ?? {})},
       body: JSON.stringify({
         model: request.model,
         messages: openAiMessages(request),
@@ -257,9 +358,13 @@ export class HttpProvider implements ProviderAdapter {
         stream: true,
         stream_options: {include_usage: true},
       }),
+      redirect: "manual",
     })
+    if (response.status >= 300 && response.status < 400) {
+      throw new AiError(AI_ERRORS.SSRF_BLOCKED, {reason: "redirect-blocked", status: response.status, provider: this.name})
+    }
     if (!response.ok || !response.body) {
-      throw classify(response.status, await readBody(response))
+      this.raise(response.status, await readBody(response), response.headers)
     }
     let index = 0
     let buffer = ""
@@ -280,6 +385,14 @@ export class HttpProvider implements ProviderAdapter {
         } catch {
           continue
         }
+        if (parsed.error) {
+          yield {
+            id: `${index++}`,
+            type: "error",
+            data: {code: parsed.error.code ?? parsed.error.type ?? "provider-error", provider: this.name},
+          }
+          return
+        }
         if (parsed.usage) {
           yield {id: `${index++}`, type: "usage", data: parsed.usage}
         }
@@ -296,6 +409,7 @@ export class HttpProvider implements ProviderAdapter {
   }
 
   async embed(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    if (this.kind === "google") return this.googleEmbed(request)
     const inputs = Array.isArray(request.input) ? request.input : [request.input]
     const body = await this.request("/embeddings", {
       method: "POST",
@@ -329,21 +443,85 @@ export class HttpProvider implements ProviderAdapter {
     }
   }
 
-  async transcribe(request: TranscriptionRequest): Promise<TranscriptionResponse> {
-    // Audio payloads must be referenced rather than embedded in JSON logs.
+  private async mediaBytes(audio: {url?: string; base64?: string; storageRef?: string}): Promise<{bytes: Uint8Array; contentType: string}> {
+    if (audio.base64) {
+      const dataUrl = /^data:([^;]+);base64,(.*)$/s.exec(audio.base64)
+      const raw = dataUrl ? dataUrl[2] : audio.base64
+      return {bytes: Buffer.from(raw, "base64"), contentType: dataUrl?.[1] ?? "audio/mpeg"}
+    }
+    if (audio.url) {
+      const url = assertSafeEgressUrl(audio.url)
+      const response = await (this.options.fetchImpl ?? fetch)(url, {redirect: "manual"})
+      if (response.status >= 300 && response.status < 400) {
+        throw new AiError(AI_ERRORS.SSRF_BLOCKED, {reason: "redirect-blocked", host: url.hostname})
+      }
+      if (!response.ok) {
+        throw new AiError(AI_ERRORS.PROVIDER_BAD_RESPONSE, {status: response.status, host: url.hostname})
+      }
+      return {
+        bytes: new Uint8Array(await response.arrayBuffer()),
+        contentType: response.headers.get("content-type") ?? "audio/mpeg",
+      }
+    }
     throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {
       provider: this.name,
       capability: "transcribe",
-      hint: "Fournissez un adaptateur média dédié (multipart) pour ce fournisseur.",
+      hint: "Fournissez un média base64, une URL publique ou une référence de stockage hébergée.",
     })
   }
 
+  async transcribe(request: TranscriptionRequest): Promise<TranscriptionResponse> {
+    if (request.audio.storageRef && !request.audio.base64 && !request.audio.url) {
+      throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {
+        provider: this.name,
+        capability: "transcribe",
+        hint: "Résolvez la référence de stockage en URL signée avant l'appel fournisseur.",
+      })
+    }
+    const media = await this.mediaBytes(request.audio)
+    const blobPart = media.bytes.buffer.slice(
+      media.bytes.byteOffset,
+      media.bytes.byteOffset + media.bytes.byteLength,
+    ) as ArrayBuffer
+    const form = new FormData()
+    form.append("file", new Blob([blobPart], {type: media.contentType}), "audio")
+    form.append("model", request.model)
+    if (request.language) form.append("language", request.language)
+    if (request.timestamps) form.append("response_format", "verbose_json")
+    const response = await this.send("/audio/transcriptions", {method: "POST", body: form}, false)
+    const body = await readBody(response) as any
+    if (!response.ok) this.raise(response.status, body, response.headers)
+    const segments = Array.isArray(body.segments)
+      ? body.segments.map((segment: any) => ({start: Number(segment.start ?? 0), end: Number(segment.end ?? 0), text: String(segment.text ?? "")}))
+      : undefined
+    return {
+      model: request.model,
+      text: String(body.text ?? ""),
+      language: body.language ?? request.language,
+      durationSeconds: body.duration,
+      segments,
+      usage: {inputTokens: 0, outputTokens: 0, units: Number(body.duration ?? 0)},
+    }
+  }
+
   async speech(request: SpeechRequest): Promise<SpeechResponse> {
-    throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {
-      provider: this.name,
-      capability: "speech",
-      hint: "Fournissez un adaptateur média dédié (binaire) pour ce fournisseur.",
+    const response = await this.send("/audio/speech", {
+      method: "POST",
+      body: JSON.stringify({
+        model: request.model,
+        input: request.text,
+        voice: request.voice,
+        response_format: request.format,
+        speed: request.speed,
+      }),
     })
+    if (!response.ok) this.raise(response.status, await readBody(response), response.headers)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    return {
+      model: request.model,
+      audio: {base64: bytes.toString("base64"), contentType: response.headers.get("content-type") ?? "audio/mpeg"},
+      usage: {inputTokens: estimateTokens(request.text), outputTokens: 0, units: request.text.length},
+    }
   }
 
   async moderate(request: ModerationRequest): Promise<ModerationResponse> {
@@ -366,7 +544,7 @@ export class HttpProvider implements ProviderAdapter {
     try {
       const fetcher = this.options.fetchImpl ?? fetch
       await fetcher(joinUrl(this.options.baseUrl, "/models"), {
-        headers: {...authorizationHeader(this.options), ...(this.options.headers ?? {})},
+        headers: {...authHeaders(this.options), ...(this.options.headers ?? {})},
         signal: AbortSignal.timeout(Math.min(this.options.timeoutMs ?? 5_000, 5_000)),
       })
       return {status: "healthy", latencyMs: Date.now() - started}
@@ -375,7 +553,74 @@ export class HttpProvider implements ProviderAdapter {
     }
   }
 
+  async rerank(request: RerankRequest): Promise<RerankResponse> {
+    if (this.kind !== "mistral") {
+      throw new AiError(AI_ERRORS.MODEL_CAPABILITY_UNSUPPORTED, {
+        provider: this.name,
+        capability: "rerank",
+        hint: "Déclarez un fournisseur de rerank compatible (Mistral) ou un adaptateur dédié.",
+      })
+    }
+    const body = await this.request("/rerank", {
+      method: "POST",
+      body: JSON.stringify({
+        model: request.model,
+        query: request.query,
+        documents: request.documents,
+        top_n: request.topN,
+      }),
+    })
+    const results = (body.data ?? []).map((item: any) => ({
+      index: Number(item.index ?? 0),
+      score: Number(item.relevance_score ?? item.score ?? 0),
+      document: request.documents[item.index] ?? "",
+    }))
+    return {
+      model: body.model ?? request.model,
+      results,
+      usage: {
+        inputTokens: estimateTokens(request.query) + request.documents.reduce((total, document) => total + estimateTokens(document), 0),
+        outputTokens: 0,
+      },
+    }
+  }
+
   // Provider-specific mappings ------------------------------------------------
+
+  private async googleEmbed(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    const inputs = Array.isArray(request.input) ? request.input : [request.input]
+    if (inputs.length === 1) {
+      const body = await this.request(`/models/${encodeURIComponent(request.model)}:embedContent`, {
+        method: "POST",
+        body: JSON.stringify({model: `models/${request.model}`, content: {parts: [{text: inputs[0]}]}}),
+      })
+      const values: number[] = body.embedding?.values ?? []
+      return {
+        model: body.model ?? request.model,
+        embeddings: [values],
+        dimensions: values.length,
+        normalized: true,
+        usage: {inputTokens: estimateTokens(inputs[0]), outputTokens: 0},
+      }
+    }
+    const body = await this.request(`/models/${encodeURIComponent(request.model)}:batchEmbedContents`, {
+      method: "POST",
+      body: JSON.stringify({
+        requests: inputs.map(text => ({model: `models/${request.model}`, content: {parts: [{text}]}})),
+      }),
+    })
+    const embeddings: number[][] = (body.embeddings ?? []).map((entry: any) => entry.values ?? [])
+    return {
+      model: body.model ?? request.model,
+      embeddings,
+      dimensions: embeddings[0]?.length ?? 0,
+      normalized: true,
+      usage: {
+        inputTokens: inputs.reduce((total, input) => total + estimateTokens(input), 0),
+        outputTokens: 0,
+      },
+    }
+  }
 
   private async anthropicChat(request: ChatRequest): Promise<ChatResponse> {
     const system = request.messages.filter(message => message.role === "system").map(message => message.content).join("\n\n")
@@ -385,7 +630,6 @@ export class HttpProvider implements ProviderAdapter {
     }))
     const body = await this.request("/messages", {
       method: "POST",
-      headers: {"anthropic-version": "2023-06-01", "x-api-key": this.options.apiKey ?? process.env[this.options.apiKeyEnv ?? ""] ?? ""},
       body: JSON.stringify({
         model: request.model,
         system: system || undefined,
@@ -416,7 +660,7 @@ export class HttpProvider implements ProviderAdapter {
       role: message.role === "assistant" ? "model" : "user",
       parts: [{text: message.content}],
     }))
-    const body = await this.request(`/models/${encodeURIComponent(request.model)}:generateContent?key=${encodeURIComponent(this.options.apiKey ?? process.env[this.options.apiKeyEnv ?? ""] ?? "")}`, {
+    const body = await this.request(`/models/${encodeURIComponent(request.model)}:generateContent`, {
       method: "POST",
       body: JSON.stringify({
         systemInstruction: system ? {parts: [{text: system}]} : undefined,
@@ -484,10 +728,10 @@ export class AzureProvider extends HttpProvider {
     super({...options, kind: "azure"})
   }
 
-  protected override async request(path: string, init: RequestInit = {}): Promise<any> {
+  protected override endpoint(path: string): string {
     const version = this.options.apiVersion ?? "2024-10-21"
     const separator = path.includes("?") ? "&" : "?"
-    return super.request(`${path}${separator}api-version=${encodeURIComponent(version)}`, init)
+    return `${path}${separator}api-version=${encodeURIComponent(version)}`
   }
 }
 

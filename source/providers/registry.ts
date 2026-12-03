@@ -114,7 +114,12 @@ export class ProviderRegistry {
           this.onFailure(name)
           throw aiError
         }
-        const delay = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** (attempt - 1))
+        const retryAfterSeconds = Number((aiError.details as any)?.retryAfterSeconds)
+        const retryAfterMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 0
+        const delay = Math.min(
+          retry.maxDelayMs,
+          Math.max(retry.baseDelayMs * 2 ** (attempt - 1), retryAfterMs),
+        )
         const jitter = retry.jitter ? Math.floor(Math.random() * retry.baseDelayMs) : 0
         await new Promise(resolve => setTimeout(resolve, delay + jitter))
       }
