@@ -8,6 +8,7 @@ const ctx = {
   correlationId: t.optional(t.string()),
   idempotencyKey: t.optional(t.string()),
   locale: t.optional(t.string()),
+  scopes: t.optional(t.array(t.string())),
 }
 
 const message = t.object({
@@ -39,6 +40,17 @@ const chatPayload = t.object({
 })
 
 export const ChatCommand = defineCommand({name: "ai.chat", version: 1, payload: chatPayload})
+export const ChatStreamCommand = defineCommand({name: "ai.chat.stream", version: 1, payload: chatPayload})
+export const StreamReplayQuery = defineQuery({
+  name: "ai.stream.replay",
+  version: 1,
+  payload: t.object({sessionId: t.string(), lastEventId: t.optional(t.number())}),
+})
+export const StreamCancelCommand = defineCommand({
+  name: "ai.stream.cancel",
+  version: 1,
+  payload: t.object({sessionId: t.string(), ...ctx}),
+})
 export const EmbedCommand = defineCommand({
   name: "ai.embed",
   version: 1,
@@ -152,6 +164,11 @@ export const ExplainModelQuery = defineQuery({
   name: "ai.models.explain",
   version: 1,
   payload: t.object({model: t.string()}),
+})
+export const PriceBookQuery = defineQuery({
+  name: "ai.models.price",
+  version: 1,
+  payload: t.object({}),
 })
 export const ListProvidersQuery = defineQuery({
   name: "ai.providers.list",
@@ -318,6 +335,11 @@ export const ListBatchesQuery = defineQuery({
   name: "ai.batch.list",
   version: 1,
   payload: t.object({}),
+})
+export const ExportBatchQuery = defineQuery({
+  name: "ai.batch.export",
+  version: 1,
+  payload: t.object({jobId: t.string()}),
 })
 
 // Governance, health, feedback, compat --------------------------------------

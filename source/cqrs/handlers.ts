@@ -16,6 +16,7 @@ function contextOf(payload: Record<string, any>): AiContext {
     correlationId: payload.correlationId,
     idempotencyKey: payload.idempotencyKey,
     locale: payload.locale,
+    scopes: payload.scopes,
   }
 }
 
@@ -46,6 +47,24 @@ function chatInput(payload: Record<string, any>): ChatInput {
 @CommandHandler(C.ChatCommand)
 export class ChatHandler {
   async handle(message: any) { return kernel().gateway.chat(chatInput(message.payload), contextOf(message.payload)) }
+}
+@CommandHandler(C.ChatStreamCommand)
+export class ChatStreamHandler {
+  async handle(message: any) { return kernel().gateway.chatStream(chatInput(message.payload), contextOf(message.payload)) }
+}
+@QueryHandler(C.StreamReplayQuery)
+export class StreamReplayHandler {
+  async handle(message: any) {
+    const ai = kernel()
+    return {
+      session: await ai.streams.session(message.payload.sessionId),
+      events: await ai.streams.replay(message.payload.sessionId, message.payload.lastEventId ?? -1),
+    }
+  }
+}
+@CommandHandler(C.StreamCancelCommand)
+export class StreamCancelHandler {
+  async handle(message: any) { return kernel().streams.cancel(message.payload.sessionId) }
 }
 @CommandHandler(C.EmbedCommand)
 export class EmbedHandler {
@@ -131,6 +150,10 @@ export class ListModelsHandler {
 @QueryHandler(C.ExplainModelQuery)
 export class ExplainModelHandler {
   async handle(message: any) { return kernel().catalog.explain(message.payload.model) }
+}
+@QueryHandler(C.PriceBookQuery)
+export class PriceBookHandler {
+  async handle() { return kernel().catalog.priceBook() }
 }
 @QueryHandler(C.ListProvidersQuery)
 export class ListProvidersHandler {
@@ -268,6 +291,10 @@ export class CancelBatchHandler {
 @QueryHandler(C.ListBatchesQuery)
 export class ListBatchesHandler {
   async handle() { return kernel().batches.list() }
+}
+@QueryHandler(C.ExportBatchQuery)
+export class ExportBatchHandler {
+  async handle(message: any) { return kernel().batches.export(message.payload.jobId) }
 }
 
 // Governance, health and compat --------------------------------------------

@@ -36,12 +36,19 @@ export function requestContext(context: any): AiContext {
     ?? principal?.attributes?.organizationId
     ?? context?.state?.tenantId
     ?? null
+  const rawScopes = principal?.scopes
+    ?? principal?.attributes?.scopes
+    ?? context?.state?.scopes
+    ?? []
+  const scopes = Array.isArray(rawScopes)
+    ? rawScopes.map(String)
+    : String(rawScopes).split(/[\s,]+/).filter(Boolean)
   return {
     tenantId,
     principalId: principal?.id ?? null,
     organizationId: principal?.attributes?.organizationId ?? tenantId,
     keyId: principal?.apiKeyId ?? null,
-    scopes: principal?.scopes ?? [],
+    scopes,
     correlationId: context?.state?.requestId,
     requestId: context?.state?.requestId,
     idempotencyKey: header(context, "idempotency-key"),

@@ -36,6 +36,7 @@ export const AI_ERRORS = {
   DUPLICATE_PACKAGE: define("AI-1006_DUPLICATE_PACKAGE", 500, "Deux copies du module ou du framework sont présentes.", "Dédupliquer les dépendances et reconstruire le graphe."),
   CONFIG_VERSION_UNSUPPORTED: define("AI-1007_CONFIG_VERSION_UNSUPPORTED", 500, "La version de configuration n'est pas supportée.", "Suivre le guide de migration."),
   PROVIDER_CONFIG_INVALID: define("AI-1008_PROVIDER_CONFIG_INVALID", 500, "La configuration d'un fournisseur est invalide.", "Vérifier le type, l'URL, la région et les capacités déclarées."),
+  CAPABILITY_DISABLED: define("AI-1009_CAPABILITY_DISABLED", 404, "La capacité demandée est désactivée sur cette surface.", "Activer la capacité dans la configuration ou retirer l'appel."),
 
   // 2. Providers and models
   PROVIDER_UNAVAILABLE: define("AI-2001_PROVIDER_UNAVAILABLE", 503, "Le fournisseur est indisponible.", "Réessayer, vérifier la santé ou activer un fallback.", true),
