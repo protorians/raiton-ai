@@ -56,12 +56,15 @@ catalog. Never build a second kernel inside a handler.
 7. Security guardrails fail closed; explicit fail-open is audited.
 8. Price and capability are never guessed.
 9. Streaming is a replayable session with a terminal state.
-10. All surfaces delegate to the same service or CQRS handler.
+10. All external surfaces delegate to the same CQRS handler.
+11. Disabled capabilities are dismantled at the edge; external principals must carry scopes.
+12. `/ai/chat/stream` is real SSE and cancellation reaches the provider transport.
+13. The data path publishes typed events, OTel spans and Prometheus metrics.
 
 ## Commands
 
 ```bash
-bun test tests          # 115 tests
+bun test tests          # 126 tests
 bun run typecheck       # tsc --noEmit
 bun run bench           # NFR reference harness
 bun source/bin/index.ts ai capabilities --json

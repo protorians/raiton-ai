@@ -40,11 +40,13 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 
 ## Surfaces
 
-- **REST**: `GatewayController` and `AiAdminController`.
-- **GraphQL**: optional resolver delegating to the same services.
+- **REST**: `GatewayController` and `AiAdminController`; `POST /ai/chat/stream` returns real `text/event-stream` SSE with replay and provider-aware cancellation.
+- **GraphQL**: optional resolver delegating to the same CQRS handlers and guards.
 - **MCP**: a runtime server (`AiMcpServer`) registers `ai.chat`, `ai.embed`, `ai.rerank`, `ai.image`, `ai.transcribe`, `ai.speech`, `ai.models`, `ai.cost`, `ai.prompt` and `ai.route.explain` with scopes, resources and prompts.
 - **CLI**: `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`, `add`, `remove`, `capabilities`, `upgrade`.
 - **OpenAI-compatible**: `CompatController` (`/v1/*`).
+
+All external surfaces converge on the same CQRS handlers. Disabled capabilities are dismantled at the edge (`AI-1009_CAPABILITY_DISABLED`), external principals must carry scopes (`SCOPE_DENIED`), and the data path publishes typed events, OTel spans and Prometheus metrics.
 
 ## Security
 

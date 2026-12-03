@@ -40,11 +40,14 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 
 ## Surfaces
 
-- **REST** : `GatewayController` (`/ai/chat`, `/ai/embed`, `/ai/rerank`, `/ai/image`, `/ai/transcribe`, `/ai/speech`, `/ai/moderate`, `/ai/models`, `/ai/route/explain`) et `AiAdminController` (usage, coût, prompts, évals, expériences, lots, politiques, audit).
-- **GraphQL** : resolver optionnel délégué aux mêmes services.
+- **REST** : `GatewayController` (`/ai/chat`, `/ai/chat/stream`, `/ai/embed`, `/ai/rerank`, `/ai/image`, `/ai/transcribe`, `/ai/speech`, `/ai/moderate`, `/ai/models`, `/ai/route/explain`) et `AiAdminController` (usage, coût, prompts, évals, expériences, lots, politiques, audit).
+- **SSE** : `POST /ai/chat/stream` retourne `text/event-stream`, rejoue via `Last-Event-ID` et propage l'annulation au fournisseur.
+- **GraphQL** : resolver optionnel délégué aux mêmes handlers CQRS.
 - **MCP** : un serveur runtime (`AiMcpServer`) enregistre `ai.chat`, `ai.embed`, `ai.rerank`, `ai.image`, `ai.transcribe`, `ai.speech`, `ai.models`, `ai.cost`, `ai.prompt` et `ai.route.explain` avec scopes, ressources et prompts.
 - **CLI** : `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`, `add`, `remove`, `capabilities`, `upgrade`.
 - **Compatible OpenAI** : `CompatController` (`/v1/*`).
+
+Toutes les surfaces externes convergent vers les mêmes handlers CQRS. Une capacité désactivée est retirée à la frontière (`AI-1009_CAPABILITY_DISABLED`), les principaux externes doivent porter des scopes (`SCOPE_DENIED`), et le chemin de données publie des événements typés, des spans OTel et des métriques Prometheus.
 
 ## Architecture
 
@@ -63,7 +66,7 @@ source/
   cli/, commands/                      DX
   persistence/                         modèle canonique + générateur ORM
   plugin.ts, kernel.ts                 intégration Raiton
-tests/                                 115 tests unitaires et d'intégration
+tests/                                 126 tests unitaires et d'intégration
 ```
 
 ## Sécurité

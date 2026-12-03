@@ -7,6 +7,26 @@ public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
 ## [Unreleased]
 
+### Ajouté
+
+- **Convergence CQRS** : REST, GraphQL et CLI délèguent désormais aux contrats
+  CQRS (`dispatchCommand` / `dispatchQuery`) au lieu d'appeler les services.
+- **SSE réel** : `POST /ai/chat/stream` retourne `text/event-stream` avec
+  frames `id/event/data`, replay SSE via `Accept`, et annulation propagée au
+  transport fournisseur (HTTP `AbortSignal`).
+- **Capability gating** : routes, commandes CQRS/CLI et jobs vérifient la
+  capacité active ; une surface désactivée répond
+  `AI-1009_CAPABILITY_DISABLED` (404).
+- **Scopes** : `ai:chat`, `ai:embed`, `ai:prompt:write`, `ai:usage:read`,
+  `ai:governance`, `ai:admin` (wildcard) appliqués sur les surfaces externes ;
+  `AI-9002_SCOPE_DENIED` sinon.
+- **Observabilité** : événements typés publiés depuis le chemin de données,
+  spans OTel (`withSpan`) et métriques Prometheus
+  (`ai_requests_total`, `ai_request_duration_seconds`).
+- **Specs** : extraction de `002` prompts/outils, `003` confiance/gouvernance,
+  `004` évaluations/expériences, `005` multimodal/lots/cost-ops et `006`
+  compatibilité/DX.
+
 ## [0.2.0] - 2026-12-03
 
 Durcissement des appels facturables, surfaces complémentaires (MCP runtime,

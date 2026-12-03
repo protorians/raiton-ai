@@ -50,7 +50,8 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 ## Surfaces
 
 - **REST**: routes generated from schema-first contracts, OpenAPI and typed client.
-- **GraphQL**: optional surface delegating to the same handlers and guards.
+- **GraphQL**: optional surface delegating to the same CQRS handlers and guards.
+- **SSE**: `POST /ai/chat/stream` with typed event frames, replay and provider-aware cancellation.
 - **MCP**: `ai.chat`, `ai.embed`, `ai.rerank`, `ai.transcribe`, `ai.speech`, `ai.image`, `ai.models`, `ai.cost`, `ai.prompt`, `ai.eval`, `ai.route.explain`, with MCP resources and prompts.
 - **CLI**: `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`.
 - **OpenAI-compatible**: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models` (optional, same auth, tenant, quotas and guardrails).
@@ -74,7 +75,7 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 | Code | Specification | Priority | Status |
 |---|---|---|---|
 | 001 | [`@raiton/ai` foundation](./specs/001-ai-foundation/spec.md) | P0 | Revision 2 — implemented |
-| 001-I | [Implementation traceability](./specs/001-ai-foundation/implementation.md) | — | 115 tests, typecheck green |
+| 001-I | [Implementation traceability](./specs/001-ai-foundation/implementation.md) | — | 126 tests, typecheck green |
 | 001-Q | [Quality checklist](./specs/001-ai-foundation/checklists/requirements.md) | — | To revalidate |
 | 001-C | [Challenge and decisions](./specs/001-ai-foundation/challenge.md) | — | Revision 2 |
 | 001-E | [Error catalogue](./specs/001-ai-foundation/annexes/error-catalog.md) | — | Revision 2 |

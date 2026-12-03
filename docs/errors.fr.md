@@ -18,6 +18,7 @@ Chaque code public est stable, documenté, traduit et ne contient jamais de secr
 | `AI-1006_DUPLICATE_PACKAGE` | 500 | non | Deux copies du module ou du framework sont présentes. | Dédupliquer les dépendances et reconstruire le graphe. |
 | `AI-1007_CONFIG_VERSION_UNSUPPORTED` | 500 | non | La version de configuration n'est pas supportée. | Suivre le guide de migration. |
 | `AI-1008_PROVIDER_CONFIG_INVALID` | 500 | non | La configuration d'un fournisseur est invalide. | Vérifier le type, l'URL, la région et les capacités déclarées. |
+| `AI-1009_CAPABILITY_DISABLED` | 404 | non | La capacité demandée est désactivée sur cette surface. | Activer la capacité dans la configuration ou retirer l'appel. |
 
 ## Fournisseurs et modèles
 
