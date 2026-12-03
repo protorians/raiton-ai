@@ -221,7 +221,11 @@ export class PromptService {
   }
 
   verify(version: PromptVersion): boolean {
-    return timingSafeEqual(version.signature, this.signature(version))
+    // Recompute the content hash: a mutated content with an untouched hash
+    // must never verify.
+    const expectedHash = this.hash(version as any)
+    const signature = this.signature({name: version.name, version: version.version, hash: expectedHash})
+    return timingSafeEqual(version.hash, expectedHash) && timingSafeEqual(version.signature, signature)
   }
 
   render(version: PromptVersion, variables: Record<string, unknown> = {}, options: {locale?: string} = {}): RenderedPrompt {
