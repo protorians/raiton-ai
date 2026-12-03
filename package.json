@@ -1,0 +1,68 @@
+{
+  "name": "@raiton/ai",
+  "version": "0.1.0",
+  "description": "Provider-agnostic AI gateway for the Raiton framework: providers, routing, prompts, tools, guardrails, usage, cache, evals and observability.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/protorians/raiton-ai.git"
+  },
+  "homepage": "https://github.com/protorians/raiton-ai#readme",
+  "bugs": {
+    "url": "https://github.com/protorians/raiton-ai/issues"
+  },
+  "type": "module",
+  "main": "./source/index.ts",
+  "types": "./source/index.ts",
+  "bin": {
+    "raiton-ai": "source/bin/index.ts"
+  },
+  "exports": {
+    ".": "./source/index.ts",
+    "./core": "./source/index.ts",
+    "./contracts": "./source/contracts.ts",
+    "./plugin": "./source/plugin.ts",
+    "./cli": "./source/bin/index.ts",
+    "./commands/*": "./source/commands/*.ts",
+    "./http/contracts": "./source/http/contracts.ts",
+    "./persistence": "./source/persistence/generator.ts",
+    "./commands/definitions": "./source/commands/definitions.ts",
+    "./providers": "./source/providers/index.ts"
+  },
+  "raiton": {
+    "cli": "./main.console.ts",
+    "artifacts": "./source/artifacts.ts"
+  },
+  "files": [
+    "source",
+    "main.console.ts",
+    "README.md",
+    "README.fr.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "docs",
+    "llms.txt",
+    "AGENTS.md",
+    "examples"
+  ],
+  "scripts": {
+    "test": "bun test tests",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "commander": "^14.0.2",
+    "inquirer": "^14.3.1",
+    "reflect-metadata": "^0.2.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "raiton": "^6.20.0-beta.41",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "raiton": "^6.20.0-beta.41"
+  }
+}

@@ -1,0 +1,88 @@
+# @raiton/ai — LLM and agent guide
+
+@raiton/ai is a provider-agnostic AI gateway for Raiton. It unifies chat,
+embeddings, rerank, images, audio and moderation behind schema-first contracts
+and adds routing, versioned prompts, tools, guardrails, cost tracking, cache,
+evaluations, experiments, batches, governance and OpenAI compatibility.
+
+## Golden path (offline)
+
+```bash
+bun add @raiton/ai
+bunx raiton ai init --preset fake
+bunx raiton ai doctor
+bunx raiton ai chat "Résume ce texte en une phrase." --provider fake --explain
+bunx raiton ai embed "bonjour" --provider fake
+bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
+```
+
+No key, network or provider account is required with the `fake` preset.
+
+## Package entry points
+
+- `@raiton/ai` — kernel, gateway, services, providers, contracts, persistence.
+- `@raiton/ai/contracts` — CQRS, HTTP and event contracts.
+- `@raiton/ai/plugin` — `AiPlugin`, `aiHealth`, `setAiAdapter`.
+- `@raiton/ai/providers` — `FakeProvider`, `HttpProvider`, `ProviderRegistry`.
+- `@raiton/ai/cli` — standalone CLI.
+- `raiton/ai` Raiton config key and `raiton ai <command>` CLI namespace.
+
+## Core usage
+
+```ts
+import { AiRuntime, createAiKernel, MemoryAiAdapter } from "@raiton/ai"
+
+const ai = createAiKernel({
+  defaultProvider: "fake",
+  defaultModel: "fake-chat",
+  capabilities: ["providers", "models", "routing", "prompts", "tools", "guardrails", "usage", "cache"],
+}, { adapter: new MemoryAiAdapter() })
+await ai.seed()
+const answer = await ai.gateway.chat({ prompt: "Bonjour", cache: true })
+```
+
+In a Raiton app, mount `AiPlugin`; it configures `AiRuntime` once and seeds the
+catalog. Never build a second kernel inside a handler.
+
+## Invariants
+
+1. Tenant is resolved server-side, never from a request body.
+2. No provider secret, token or raw PII in errors, events, logs or snapshots.
+3. The gateway never executes tools; it returns validated `ToolCall` values.
+4. Every billable call is idempotent when a key is supplied or required.
+5. Usage is append-only; provider usage is authoritative for billing.
+6. Cache is opt-in, tenant-scoped and invalidated by model/prompt/policy.
+7. Security guardrails fail closed; explicit fail-open is audited.
+8. Price and capability are never guessed.
+9. Streaming is a replayable session with a terminal state.
+10. All surfaces delegate to the same service or CQRS handler.
+
+## Commands
+
+```bash
+bun test tests          # 80+ tests
+bun run typecheck       # tsc --noEmit
+bun source/bin/index.ts ai capabilities --json
+```
+
+## Adding a provider
+
+Implement `ProviderAdapter` in `source/providers/`, declare honest
+capabilities, map errors to the stable catalogue, normalise usage, and add a
+contract test. Register the kind in `ProviderKind` and `presetConfig`.
+
+## Adding a capability
+
+Add its definition in `source/types.ts`, map it in the memory adapter, add
+configuration and validation in `source/config.ts`, implement the service,
+expose CQRS/HTTP/CLI surfaces, and add tests plus documentation. Never break a
+published contract without a major version and a migration guide.
+
+## Boundaries
+
+- `@raiton/agents` consumes models, tools and structured outputs; `ai` never imports it.
+- `@raiton/knowledge` consumes `ai.embed` and `ai.rerank`.
+- `@raiton/studio` generates resources from contracts.
+- `@raiton/payments` consumes usage and quotas.
+- `vault`, `compliance`, `auth` and `storage` are optional hooks with local fallbacks.
+- Fine-tuning, realtime voice, vector store, agent orchestration and billing are out of scope.
