@@ -54,6 +54,8 @@ function entity(
   fields: CanonicalField[],
   options: Partial<CanonicalEntity> = {},
 ): CanonicalEntity {
+  const tenantFields = scope === "T" || scope === "O" ? tenant() : []
+  const organizationFields = scope === "O" ? [field("organization_id", "uuid", {nullable: true, index: true})] : []
   return {
     name,
     table,
@@ -61,7 +63,7 @@ function entity(
     scope,
     softDelete: options.softDelete ?? true,
     appendOnly: options.appendOnly ?? false,
-    fields: [...base(), ...fields],
+    fields: [...base(), ...tenantFields, ...organizationFields, ...fields],
     constraints: options.constraints ?? [],
     indexes: options.indexes ?? [],
     dependencies: options.dependencies ?? [],
@@ -269,6 +271,7 @@ export const CANONICAL_ENTITIES: CanonicalEntity[] = [
   ], {appendOnly: true, softDelete: false}),
   entity("AiBudgetReservation", "ai_budget_reservation", "usage", "T", [
     field("request_id", "uuid", {index: true}),
+    field("quota_id", "uuid", {nullable: true, index: true}),
     field("dimension", "enum"),
     field("amount", "number"),
     field("currency", "string"),

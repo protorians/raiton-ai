@@ -12,6 +12,7 @@ import {
   readManifest,
   selectEntities,
 } from "../source/persistence/generator.ts"
+import {CANONICAL_ENTITIES} from "../source/persistence/model.ts"
 
 function tempWorkdir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "raiton-ai-persistence-"))
@@ -69,6 +70,48 @@ describe("persistence generation", () => {
     const applied = applyPlan(options, plan)
     expect(applied.skipped.length).toBe(1)
     expect(fs.readFileSync(target, "utf-8")).toBe("// hand written")
+  })
+
+  it("emits one full AiAdapter factory covering every generated repository", () => {
+    const workdir = tempWorkdir()
+    const plan = buildPlan({
+      workdir,
+      orm: "prisma",
+      dialect: "postgres",
+      capabilities: ["providers", "models", "usage"],
+      artifacts: ["model", "repository", "adapter"],
+    })
+    const adapters = plan.files.filter(file => file.artifact === "adapter")
+    expect(adapters.length).toBe(1)
+    expect(adapters[0].path.endsWith("adapter.ts")).toBe(true)
+    expect(adapters[0].content).toContain("createPrismaAiAdapter")
+    expect(adapters[0].content).toContain("providers: repository<Provider>")
+    expect(adapters[0].content).toContain("usageRecords: repository<UsageRecord>")
+    expect(adapters[0].content).toContain("transaction: work => factory.transaction(work)")
+    expect(plan.files.some(file => file.path.endsWith(".adapter.ts"))).toBe(false)
+  })
+
+  it("records the generated adapter in the manifest", () => {
+    const workdir = tempWorkdir()
+    const options = {
+      workdir,
+      orm: "generic" as const,
+      dialect: "postgres" as const,
+      capabilities: ["providers"],
+      artifacts: ["model" as const, "adapter" as const],
+      entity: "AiProvider",
+    }
+    const plan = buildPlan(options)
+    applyPlan(options, plan)
+    const manifest = readManifest(workdir).manifest
+    expect(manifest?.adapter?.path.endsWith("adapter.ts")).toBe(true)
+  })
+
+  it("scopes tenant entities with a tenant_id column", () => {
+    const request = CANONICAL_ENTITIES.find(entity => entity.name === "AiRequest")!
+    const provider = CANONICAL_ENTITIES.find(entity => entity.name === "AiProvider")!
+    expect(request.fields.some(field => field.name === "tenant_id")).toBe(true)
+    expect(provider.fields.some(field => field.name === "tenant_id")).toBe(false)
   })
 
   it("lists entities by capability", () => {

@@ -61,6 +61,7 @@ export interface PersistenceManifest {
   tablePrefix: string
   capabilities: string[]
   entities: Array<{name: string; table: string; artifacts: EntityArtifact[]; files: Array<{path: string; hash: string}>}>
+  adapter?: {path: string; hash: string}
   generatedAt: string
 }
 
@@ -228,6 +229,211 @@ export class ${entity.name}Adapter {
 }`
 }
 
+function camel(value: string): string {
+  return value.charAt(0).toLowerCase() + value.slice(1)
+}
+
+/** Canonical entity -> public domain type used by AiAdapter repositories. */
+const ADAPTER_TYPE: Record<string, string> = {
+  AiProvider: "Provider",
+  AiProviderHealth: "ProviderHealth",
+  AiModel: "Model",
+  AiModelAlias: "ModelAlias",
+  AiPriceBook: "PriceBook",
+  AiRoutePolicy: "RoutePolicy",
+  AiRouteDecision: "RouteDecision",
+  AiRequest: "AiRequest",
+  AiStreamSession: "StreamSession",
+  AiSecretRef: "SecretRef",
+  AiPromptTemplate: "PromptTemplate",
+  AiPromptVersion: "PromptVersion",
+  AiCompletion: "Completion",
+  AiToolDefinition: "ToolDefinition",
+  AiToolCall: "ToolCall",
+  AiUsageRecord: "UsageRecord",
+  AiBudgetReservation: "BudgetReservation",
+  AiQuota: "Quota",
+  AiGuardrailPolicy: "GuardrailPolicy",
+  AiGuardrailDecision: "GuardrailDecision",
+  AiCacheEntry: "CacheEntry",
+  AiEvalDataset: "EvalDataset",
+  AiEvalRun: "EvalRun",
+  AiExperiment: "Experiment",
+  AiFeedback: "Feedback",
+  AiAuditRecord: "AuditRecord",
+  AiMediaAsset: "MediaAsset",
+  AiBatchJob: "BatchJob",
+  AiWebhookSubscription: "WebhookSubscription",
+  AiIdempotencyRecord: "IdempotencyRecord",
+  AiKillSwitch: "KillSwitch",
+}
+
+/** Canonical entity -> AiAdapter repository property. */
+const ADAPTER_PROPERTY: Record<string, string> = {
+  AiProvider: "providers",
+  AiProviderHealth: "providerHealth",
+  AiModel: "models",
+  AiModelAlias: "aliases",
+  AiPriceBook: "priceBooks",
+  AiRoutePolicy: "routePolicies",
+  AiRouteDecision: "routeDecisions",
+  AiRequest: "requests",
+  AiStreamSession: "streamSessions",
+  AiSecretRef: "secretRefs",
+  AiPromptTemplate: "promptTemplates",
+  AiPromptVersion: "promptVersions",
+  AiCompletion: "completions",
+  AiToolDefinition: "toolDefinitions",
+  AiToolCall: "toolCalls",
+  AiUsageRecord: "usageRecords",
+  AiBudgetReservation: "reservations",
+  AiQuota: "quotas",
+  AiGuardrailPolicy: "guardrailPolicies",
+  AiGuardrailDecision: "guardrailDecisions",
+  AiCacheEntry: "cacheEntries",
+  AiEvalDataset: "evalDatasets",
+  AiEvalRun: "evalRuns",
+  AiExperiment: "experiments",
+  AiFeedback: "feedback",
+  AiAuditRecord: "auditRecords",
+  AiMediaAsset: "mediaAssets",
+  AiBatchJob: "batchJobs",
+  AiWebhookSubscription: "webhooks",
+  AiIdempotencyRecord: "idempotencyRecords",
+  AiKillSwitch: "killSwitches",
+}
+
+/**
+ * Full AiAdapter factory. It consumes a host-provided repository factory so
+ * the generated code stays ORM-agnostic while still satisfying the runtime
+ * contract (one repository per canonical entity and an atomic transaction).
+ * Prisma is mapped natively when a Prisma client is provided.
+ */
+function fullAdapter(entities: CanonicalEntity[], options: GenerationOptions): string {
+  const repositories = entities
+    .map(entity => `    ${ADAPTER_PROPERTY[entity.name] ?? camel(entity.name)}: repository<${ADAPTER_TYPE[entity.name] ?? "BaseRecord"}>("${entity.name}"),`)
+    .join("\n")
+  const capabilities = [...new Set(entities.map(entity => entity.capability))]
+  const domainTypes = [...new Set(entities.map(entity => ADAPTER_TYPE[entity.name] ?? "BaseRecord"))].join(", ")
+  return `import type {AiAdapter, BaseRecord, CapabilityInput, Repository, RepositoryQuery, ${domainTypes}} from "@raiton/ai"
+
+function camel(value: string): string {
+  return value.charAt(0).toLowerCase() + value.slice(1)
+}
+
+export interface AiPersistenceFactory {
+  repository<T extends BaseRecord>(entity: string): Repository<T>
+  transaction<T>(work: () => Promise<T>): Promise<T>
+}
+
+function prismaRepository<T extends BaseRecord>(db: any, entity: string): Repository<T> {
+  const model = db[camel(entity)]
+  if (!model) throw new Error(\`Modèle Prisma "\${entity}" introuvable.\`)
+  return {
+    findById: (id: string) => model.findUnique({where: {id}}),
+    findOne: (where: Partial<T>) => model.findFirst({where}),
+    findMany: (where: Partial<T> = {}, query: RepositoryQuery = {}) => model.findMany({
+      where,
+      ...(query.orderBy ? {orderBy: {[query.orderBy]: query.order ?? "asc"}} : {}),
+      ...(query.offset ? {skip: query.offset} : {}),
+      ...(query.limit !== undefined ? {take: query.limit} : {}),
+    }),
+    count: (where: Partial<T> = {}) => model.count({where}),
+    create: (data: any) => model.create({data}),
+    update: (id: string, patch: Partial<T>) => model.update({where: {id}, data: patch}).catch(() => null),
+    delete: (id: string) => model.delete({where: {id}}).then(() => true).catch(() => false),
+  }
+}
+
+function typeOrmRepository<T extends BaseRecord>(db: any, entity: string): Repository<T> {
+  const repository = db.getRepository(entity)
+  return {
+    findById: (id: string) => repository.findOne({where: {id}}),
+    findOne: (where: Partial<T>) => repository.findOne({where}),
+    findMany: (where: Partial<T> = {}, query: RepositoryQuery = {}) => repository.find({
+      where,
+      ...(query.orderBy ? {order: {[query.orderBy]: (query.order ?? "ASC").toUpperCase()}} : {}),
+      ...(query.offset ? {skip: query.offset} : {}),
+      ...(query.limit !== undefined ? {take: query.limit} : {}),
+    }),
+    count: (where: Partial<T> = {}) => repository.count({where}),
+    create: (data: any) => repository.save(repository.create(data)),
+    update: async (id: string, patch: Partial<T>) => {
+      const current = await repository.findOne({where: {id}})
+      if (!current) return null
+      return repository.save({...current, ...patch})
+    },
+    delete: async (id: string) => {
+      const result = await repository.delete({id})
+      return (result?.affected ?? 0) > 0
+    },
+  }
+}
+
+function sequelizeRepository<T extends BaseRecord>(db: any, entity: string): Repository<T> {
+  const model = db.models?.[entity] ?? db[entity]
+  if (!model) throw new Error(\`Modèle Sequelize "\${entity}" introuvable.\`)
+  return {
+    findById: (id: string) => model.findByPk(id),
+    findOne: (where: Partial<T>) => model.findOne({where}),
+    findMany: (where: Partial<T> = {}, query: RepositoryQuery = {}) => model.findAll({
+      where,
+      ...(query.orderBy ? {order: [[query.orderBy, (query.order ?? "ASC").toUpperCase()]]} : {}),
+      ...(query.offset ? {offset: query.offset} : {}),
+      ...(query.limit !== undefined ? {limit: query.limit} : {}),
+    }),
+    count: (where: Partial<T> = {}) => model.count({where}),
+    create: (data: any) => model.create(data),
+    update: async (id: string, patch: Partial<T>) => {
+      const current = await model.findByPk(id)
+      if (!current) return null
+      await current.update(patch)
+      return current
+    },
+    delete: async (id: string) => {
+      const deleted = await model.destroy({where: {id}})
+      return deleted > 0
+    },
+  }
+}
+
+function resolveFactory(db: any): AiPersistenceFactory {
+  if (db && typeof db.repository === "function") {
+    return {
+      repository: entity => db.repository(entity),
+      transaction: work => typeof db.transaction === "function" ? db.transaction(work) : work(),
+    }
+  }
+  if (db && typeof db.getRepository === "function") {
+    return {
+      repository: entity => typeOrmRepository(db, entity),
+      transaction: work => typeof db.transaction === "function" ? db.transaction(work) : work(),
+    }
+  }
+  if (db && (typeof db.findUnique === "function" || db.models)) {
+    return {
+      repository: entity => db.models ? sequelizeRepository(db, entity) : prismaRepository(db, entity),
+      transaction: work => typeof db.$transaction === "function" ? db.$transaction(work) : work(),
+    }
+  }
+  throw new Error("Client de persistance non supporté : fournissez repository(entity) et transaction(work).")
+}
+
+export function create${pascal(options.orm ?? "generic")}AiAdapter(db: any): AiAdapter {
+  const factory = resolveFactory(db)
+  const repository = <T extends BaseRecord>(entity: string): Repository<T> => factory.repository<T>(entity)
+  return {
+    name: "${options.orm ?? "generic"}",
+    capabilities: ${JSON.stringify(capabilities)} as CapabilityInput[],
+    transaction: work => factory.transaction(work),
+${repositories}
+  }
+}
+
+export default create${pascal(options.orm ?? "generic")}AiAdapter
+`
+}
+
 function genericArtifact(entity: CanonicalEntity, artifact: EntityArtifact, options: GenerationOptions): string {
   if (artifact === "schema") return schema(entity, options)
   if (artifact === "model" || artifact === "entity" || artifact === "dto") return model(entity)
@@ -241,6 +447,7 @@ function genericArtifact(entity: CanonicalEntity, artifact: EntityArtifact, opti
 
 export function artifactPath(entity: CanonicalEntity, artifact: EntityArtifact, options: GenerationOptions): string {
   const base = options.out ?? path.join(options.workdir ?? ".", "source", "ai", "persistence", options.orm ?? "generic")
+  if (entity.name === "AiAdapter" && artifact === "adapter") return path.join(base, "adapter.ts")
   const ext = artifact === "schema" ? "sql" : "ts"
   return path.join(base, `${entity.table}.${artifact}.${ext}`)
 }
@@ -260,9 +467,37 @@ export function buildPlan(options: GenerationOptions): GenerationPlan {
   const files: GeneratedFilePlan[] = []
   for (const entity of entities) {
     for (const artifact of artifacts) {
+      // The adapter is emitted once, after all repositories, as a full AiAdapter.
+      if (artifact === "adapter") continue
       const content = wrapped(entity, artifact, options, genericArtifact(entity, artifact, options))
       files.push({path: path.relative(options.workdir ?? ".", artifactPath(entity, artifact, options)), entity: entity.name, artifact, content, hash: hash(content)})
     }
+  }
+  if (artifacts.includes("adapter")) {
+    // The AiAdapter contract exposes one repository per canonical entity, so
+    // the adapter always covers the full contract even when capabilities are
+    // narrowed. Model files are added so the generated imports resolve.
+    const allEntities = CANONICAL_ENTITIES
+    const synthetic: CanonicalEntity = {
+      name: "AiAdapter",
+      table: "adapter",
+      capability: "foundation",
+      scope: "G",
+      softDelete: false,
+      appendOnly: false,
+      fields: [],
+      constraints: [],
+      indexes: [],
+      dependencies: [],
+    }
+    const content = wrapped(synthetic, "adapter", options, fullAdapter(allEntities, options))
+    files.push({
+      path: path.relative(options.workdir ?? ".", artifactPath(synthetic, "adapter", options)),
+      entity: synthetic.name,
+      artifact: "adapter",
+      content,
+      hash: hash(content),
+    })
   }
   return {
     schemaVersion: MODEL_VERSION,
@@ -329,6 +564,9 @@ export function applyPlan(options: GenerationOptions, plan: GenerationPlan, dryR
           files: (byEntity.get(name) ?? []).map(file => ({path: file.path, hash: file.hash})),
         }
       }),
+      ...(byEntity.get("AiAdapter")?.length
+        ? {adapter: {path: byEntity.get("AiAdapter")![0].path, hash: byEntity.get("AiAdapter")![0].hash}}
+        : {}),
       generatedAt: new Date().toISOString(),
     }
     fs.writeFileSync(path.join(options.workdir ?? ".", MANIFEST_FILE), JSON.stringify(manifest, null, 2) + "\n", "utf-8")
