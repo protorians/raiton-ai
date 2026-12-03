@@ -24,7 +24,9 @@ on:
           - next
 
 concurrency:
-  group: publish-${{ github.ref }}
+  # One package per repository: serialize every publish, whatever the ref.
+  # Grouping by ref let a `beta` run and a `v*` tag run race on the same version.
+  group: publish-raiton-ai
   cancel-in-progress: false
 
 permissions:
@@ -105,16 +107,73 @@ jobs:
         env:
           VERSION: ${{ steps.dist.outputs.version }}
         run: |
-          if npm view "@raiton/ai@$VERSION" version >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Version $VERSION is already published on npm, skipping."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          # Query the registry directly. A failed `npm view` must not be read as
+          # "not published": transient auth/network errors used to let the job
+          # proceed and collide with the existing version.
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://registry.npmjs.org/@raiton%2fai/$VERSION")"
+          case "$status" in
+            200)
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::@raiton/ai@$VERSION is already published; npm publish will be skipped."
+              ;;
+            404)
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Registry returned HTTP $status while checking @raiton/ai@$VERSION"
+              exit 1
+              ;;
+          esac
 
       - name: Publish
         if: steps.check.outputs.exists != 'true'
-        run: npm publish --access public --provenance --tag "${{ steps.dist.outputs.tag }}"
+        run: |
+          set +e
+          npm publish --access public --provenance --tag "${{ steps.dist.outputs.tag }}" 2>&1 \
+            | tee "$RUNNER_TEMP/npm-publish.log"
+          status=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+
+          # A concurrent run (or a partially staged publish) can still win the
+          # race. That is not a build failure: the version exists, so fall
+          # through to dist-tag reconciliation below.
+          if grep -qiE 'E409|previously (staged|published) version|EPUBLISHCONFLICT' \
+            "$RUNNER_TEMP/npm-publish.log"; then
+            echo "::warning::@raiton/ai@${{ steps.dist.outputs.version }} already exists; reconciling dist-tags instead of republishing."
+            exit 0
+          fi
+
+          exit "$status"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Reconcile npm dist-tag
+        if: steps.check.outputs.exists == 'true' || success()
+        env:
+          VERSION: ${{ steps.dist.outputs.version }}
+          DIST_TAG: ${{ steps.dist.outputs.tag }}
+        run: |
+          current="$(npm view "@raiton/ai@$DIST_TAG" version 2>/dev/null || true)"
+          if [ "$current" = "$VERSION" ]; then
+            echo "::notice::'$DIST_TAG' already points to $VERSION."
+            exit 0
+          fi
+
+          if [ -n "$current" ]; then
+            newest="$(printf '%s\n%s\n' "$VERSION" "$current" | sort -V | tail -n 1)"
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::error::Refusing to move '$DIST_TAG' backwards from $current to $VERSION."
+              exit 1
+            fi
+          fi
+
+          npm dist-tag add "@raiton/ai@$VERSION" "$DIST_TAG"
+          echo "::notice::Moved '$DIST_TAG' to $VERSION."
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
