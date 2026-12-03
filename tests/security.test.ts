@@ -2,6 +2,7 @@ import "reflect-metadata"
 import {describe, expect, it} from "bun:test"
 import {makeKernel} from "./helpers.ts"
 import {AI_ERRORS, AiError} from "../source/errors.ts"
+import {run} from "../source/http/helpers.ts"
 
 describe("security invariants", () => {
   it("keeps idempotency caches isolated by tenant", async () => {
@@ -10,6 +11,12 @@ describe("security invariants", () => {
     const second = await ai.gateway.chat({prompt: "Autre", idempotencyKey: "shared"}, {tenantId: "tenant-b"})
     expect(second.id).not.toBe(first.id)
     expect(second.content).not.toBe(first.content)
+  })
+
+  it("maps a public error to its HTTP status instead of a 200 envelope", async () => {
+    await expect(run(() => { throw new AiError(AI_ERRORS.QUOTA_EXCEEDED) })).rejects.toMatchObject({
+      payload: {code: "AI-6001_QUOTA_EXCEEDED", status: 429, retryable: false},
+    })
   })
 
   it("never returns a provider secret in an error or event", async () => {

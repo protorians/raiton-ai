@@ -2,22 +2,18 @@ import {isAiError, AiError, AI_ERRORS} from "../errors.ts"
 import type {AiContext} from "../types.ts"
 import {aiHttpError} from "./errors.ts"
 
-export async function run<T>(work: () => Promise<T> | T): Promise<T | Record<string, unknown>> {
+export async function run<T>(work: () => Promise<T> | T): Promise<T> {
   try {
     return await work()
   } catch (error) {
     if (isAiError(error)) {
-      return {
-        error: true,
-        code: error.code,
-        status: error.status,
-        statusCode: error.status,
-        message: error.message,
+      // Surface the stable HTTP status instead of returning a 200 envelope.
+      throw aiHttpError(error.code, error.status, error.message, {
         retryable: error.retryable,
         remediation: error.remediation,
-        ...(error.details ? {details: error.details} : {}),
         docsUrl: error.docsUrl,
-      }
+        ...(error.details ? {details: error.details} : {}),
+      })
     }
     throw error
   }
