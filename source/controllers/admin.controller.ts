@@ -1,8 +1,9 @@
 import {Authenticate} from "raiton/auth"
 import {Body, Controllable, Delete, Get, Param, Post, Query, Req} from "raiton/framework"
 import {Input, Output} from "raiton/contracts"
-import {AiRuntime} from "../kernel.ts"
 import {requestContext, run} from "../http/helpers.ts"
+import * as C from "../cqrs/contracts.ts"
+import {dispatchCommand, dispatchQuery} from "../cqrs/dispatch.ts"
 import {
   ActivatePromptBody,
   BatchBody,
@@ -20,24 +21,20 @@ import {
   View,
 } from "../http/contracts.ts"
 
-function ai() {
-  return AiRuntime.require()
-}
-
 @Controllable("/ai")
 export class AiAdminController {
   @Get("/providers")
   @Authenticate("jwt")
   @Output(View)
-  providers() {
-    return run(() => ai().providers.healthAll())
+  providers(@Req() req: any) {
+    return run(() => dispatchQuery(C.ListProvidersQuery, {}, requestContext(req)))
   }
 
   @Get("/providers/health")
   @Authenticate("jwt")
   @Output(View)
-  providerHealth(@Query("provider") provider?: string): Promise<any> {
-    return run<any>(async () => provider ? ai().providers.health(provider) : ai().providers.healthAll())
+  providerHealth(@Query("provider") provider?: string, @Req() req?: any): Promise<any> {
+    return run<any>(() => dispatchQuery(C.ProviderHealthQuery, {provider}, requestContext(req)))
   }
 
   @Get("/usage")
@@ -52,59 +49,64 @@ export class AiAdminController {
     @Query("offset") offset?: string,
     @Req() req?: any,
   ) {
-    return run(() => ai().usage.list({
-      tenantId: requestContext(req).tenantId,
+    return run(() => dispatchQuery(C.ListUsageQuery, {
       model,
       provider,
       from,
       to,
-    }, limit ? Number(limit) : 50, offset ? Number(offset) : 0))
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    }, requestContext(req)))
   }
 
   @Get("/usage/summary")
   @Authenticate("jwt")
   @Output(View)
   usageSummary(@Req() req: any) {
-    return run(() => ai().usage.summary(requestContext(req).tenantId))
+    return run(() => dispatchQuery(C.UsageSummaryQuery, {}, requestContext(req)))
   }
 
   @Get("/usage/export")
   @Authenticate("jwt")
   @Output(View)
   exportUsage(@Query("format") format?: string, @Query("from") from?: string, @Query("to") to?: string, @Req() req?: any) {
-    return run(() => ai().usage.exportChargeback({tenantId: requestContext(req).tenantId, format: format as any, from, to}))
+    return run(() => dispatchQuery(C.ExportUsageQuery, {format, from, to}, requestContext(req)))
   }
 
   @Get("/cost")
   @Authenticate("jwt")
   @Output(View)
   cost(@Req() req: any) {
-    return run(async () => ({
-      summary: await ai().usage.summary(requestContext(req).tenantId),
-      forecast: await ai().usage.forecast(requestContext(req).tenantId),
-    }))
+    return run(async () => {
+      const ctx = requestContext(req)
+      const [summary, forecast] = await Promise.all([
+        dispatchQuery(C.UsageSummaryQuery, {}, ctx),
+        dispatchQuery(C.ForecastCostQuery, {}, ctx),
+      ])
+      return {summary, forecast}
+    })
   }
 
   @Get("/cache")
   @Authenticate("jwt")
   @Output(View)
-  cache() {
-    return run(() => ai().cache.statsSnapshot())
+  cache(@Req() req: any) {
+    return run(() => dispatchQuery(C.CacheStatsQuery, {}, requestContext(req)))
   }
 
   @Post("/cache/purge")
   @Authenticate("jwt")
   @Input(CachePurgeBody)
   @Output(View)
-  purgeCache(@Body() body: any) {
-    return run(async () => ({purged: await ai().cache.invalidate(body)}))
+  purgeCache(@Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.PurgeCacheCommand, body, requestContext(req)))
   }
 
   @Get("/prompts")
   @Authenticate("jwt")
   @Output(View)
-  prompts(@Query("name") name?: string) {
-    return run(() => ai().prompts.list(name))
+  prompts(@Query("name") name?: string, @Req() req?: any) {
+    return run(() => dispatchQuery(C.ListPromptsQuery, {name}, requestContext(req)))
   }
 
   @Post("/prompts")
@@ -112,54 +114,63 @@ export class AiAdminController {
   @Input(PromptBody)
   @Output(View)
   publishPrompt(@Body() body: any, @Req() req: any) {
-    return run(() => ai().prompts.publish(body, {reviewer: body.reviewer, activate: body.activate}))
+    return run(() => dispatchCommand(C.PublishPromptCommand, {
+      prompt: body,
+      reviewer: body.reviewer,
+      activate: body.activate,
+    }, requestContext(req)))
   }
 
   @Post("/prompts/:name/activate")
   @Authenticate("jwt")
   @Input(ActivatePromptBody)
   @Output(View)
-  activatePrompt(@Param("name") name: string, @Body() body: any) {
-    return run(() => ai().prompts.activate(name, body.version, {
+  activatePrompt(@Param("name") name: string, @Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.ActivatePromptCommand, {
+      name,
+      version: body.version,
       reviewer: body.reviewer,
-      rollout: {percentage: body.percentage ?? 100, channel: body.channel},
-    }))
+      percentage: body.percentage,
+      channel: body.channel,
+    }, requestContext(req)))
   }
 
   @Post("/prompts/:name/deprecate")
   @Authenticate("jwt")
   @Input(DeprecatePromptBody)
-  deprecatePrompt(@Param("name") name: string, @Body() body: any) {
-    return run(() => ai().prompts.deprecate(name, body.retireAt))
+  deprecatePrompt(@Param("name") name: string, @Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.DeprecatePromptCommand, {name, retireAt: body.retireAt}, requestContext(req)))
   }
 
   @Post("/prompts/:name/rollback")
   @Authenticate("jwt")
   @Input(RollbackPromptBody)
-  rollbackPrompt(@Param("name") name: string, @Body() body: any) {
-    return run(() => ai().prompts.rollback(name, body.version))
+  rollbackPrompt(@Param("name") name: string, @Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.RollbackPromptCommand, {name, version: body.version}, requestContext(req)))
   }
 
   @Post("/prompts/lint")
   @Authenticate("jwt")
   @Input(LintPromptBody)
-  lintPrompt(@Body() body: any) {
-    return run(() => ai().prompts.lint({...body, messages: body.messages}))
+  lintPrompt(@Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.LintPromptCommand, {
+      prompt: {...body, messages: body.messages},
+    }, requestContext(req)))
   }
 
   @Get("/evals")
   @Authenticate("jwt")
   @Output(View)
-  evals(@Query("limit") limit?: string) {
-    return run(() => ai().evals.listRuns(limit ? Number(limit) : 50))
+  evals(@Query("limit") limit?: string, @Req() req?: any) {
+    return run(() => dispatchQuery(C.ListEvalsQuery, {limit: limit ? Number(limit) : 50}, requestContext(req)))
   }
 
   @Post("/evals/datasets")
   @Authenticate("jwt")
   @Input(DatasetBody)
   @Output(View)
-  createDataset(@Body() body: any) {
-    return run(() => ai().evals.createDataset(body))
+  createDataset(@Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.CreateDatasetCommand, body, requestContext(req)))
   }
 
   @Post("/evals/run")
@@ -167,42 +178,42 @@ export class AiAdminController {
   @Input(EvalBody)
   @Output(View)
   runEval(@Body() body: any, @Req() req: any) {
-    return run(() => ai().evals.run(body.dataset, {...body, tenantId: requestContext(req).tenantId}))
+    return run(() => dispatchCommand(C.RunEvalCommand, body, requestContext(req)))
   }
 
   @Get("/experiments")
   @Authenticate("jwt")
   @Output(View)
-  experiments() {
-    return run(() => ai().experiments.list())
+  experiments(@Req() req: any) {
+    return run(() => dispatchQuery(C.ListExperimentsQuery, {}, requestContext(req)))
   }
 
   @Post("/experiments")
   @Authenticate("jwt")
   @Input(ExperimentBody)
   @Output(View)
-  createExperiment(@Body() body: any) {
-    return run(() => ai().experiments.create(body))
+  createExperiment(@Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.CreateExperimentCommand, body, requestContext(req)))
   }
 
   @Post("/experiments/:name/start")
   @Authenticate("jwt")
-  startExperiment(@Param("name") name: string) {
-    return run(() => ai().experiments.start(name))
+  startExperiment(@Param("name") name: string, @Req() req: any) {
+    return run(() => dispatchCommand(C.StartExperimentCommand, {name}, requestContext(req)))
   }
 
   @Post("/experiments/:name/stop")
   @Authenticate("jwt")
   @Input(ExperimentStopBody)
-  stopExperiment(@Param("name") name: string, @Body() body: any) {
-    return run(() => ai().experiments.stop(name, body.reason))
+  stopExperiment(@Param("name") name: string, @Body() body: any, @Req() req: any) {
+    return run(() => dispatchCommand(C.StopExperimentCommand, {name, reason: body.reason}, requestContext(req)))
   }
 
   @Get("/batches")
   @Authenticate("jwt")
   @Output(View)
-  batches() {
-    return run(() => ai().batches.list())
+  batches(@Req() req: any) {
+    return run(() => dispatchQuery(C.ListBatchesQuery, {}, requestContext(req)))
   }
 
   @Post("/batches")
@@ -210,30 +221,26 @@ export class AiAdminController {
   @Input(BatchBody)
   @Output(View)
   submitBatch(@Body() body: any, @Req() req: any) {
-    return run(() => ai().batches.submit({...body, context: requestContext(req)}))
+    return run(() => dispatchCommand(C.SubmitBatchCommand, body, requestContext(req)))
   }
 
   @Post("/batches/:id/process")
   @Authenticate("jwt")
-  processBatch(@Param("id") id: string) {
-    return run(() => ai().batches.process(id))
+  processBatch(@Param("id") id: string, @Req() req: any) {
+    return run(() => dispatchCommand(C.ProcessBatchCommand, {jobId: id}, requestContext(req)))
   }
 
   @Post("/batches/:id/cancel")
   @Authenticate("jwt")
-  cancelBatch(@Param("id") id: string) {
-    return run(() => ai().batches.cancel(id))
+  cancelBatch(@Param("id") id: string, @Req() req: any) {
+    return run(() => dispatchCommand(C.CancelBatchCommand, {jobId: id}, requestContext(req)))
   }
 
   @Get("/policies")
   @Authenticate("jwt")
   @Output(View)
-  policies() {
-    return run(async () => ({
-      routing: await ai().adapter.routePolicies.findMany(),
-      guardrails: await ai().adapter.guardrailPolicies.findMany(),
-      killSwitches: await ai().adapter.killSwitches.findMany(),
-    }))
+  policies(@Req() req: any) {
+    return run(() => dispatchQuery(C.ListPoliciesQuery, {}, requestContext(req)))
   }
 
   @Post("/policies/kill-switch")
@@ -241,20 +248,26 @@ export class AiAdminController {
   @Input(KillSwitchBody)
   @Output(View)
   activateKillSwitch(@Body() body: any, @Req() req: any) {
-    return run(() => ai().governance.activateKillSwitch({...body, actorId: requestContext(req).principalId ?? undefined}))
+    return run(() => dispatchCommand(C.ActivateKillSwitchCommand, {
+      ...body,
+      actorId: requestContext(req).principalId ?? undefined,
+    }, requestContext(req)))
   }
 
   @Delete("/policies/kill-switch/:id")
   @Authenticate("jwt")
   deactivateKillSwitch(@Param("id") id: string, @Req() req: any) {
-    return run(() => ai().governance.deactivateKillSwitch(id, requestContext(req).principalId ?? undefined))
+    return run(() => dispatchCommand(C.DeactivateKillSwitchCommand, {
+      id,
+      actorId: requestContext(req).principalId ?? undefined,
+    }, requestContext(req)))
   }
 
   @Get("/audit")
   @Authenticate("jwt")
   @Output(View)
-  audit(@Query("limit") limit?: string) {
-    return run(() => ai().governance.listAudit(limit ? Number(limit) : 100))
+  audit(@Query("limit") limit?: string, @Req() req?: any) {
+    return run(() => dispatchQuery(C.AuditListQuery, {limit: limit ? Number(limit) : 100}, requestContext(req)))
   }
 
   @Post("/feedback")
@@ -262,6 +275,6 @@ export class AiAdminController {
   @Input(FeedbackBody)
   @Output(View)
   feedback(@Body() body: any, @Req() req: any) {
-    return run(() => ai().evals.recordFeedback({...body, tenantId: requestContext(req).tenantId ?? undefined}))
+    return run(() => dispatchCommand(C.RecordFeedbackCommand, body, requestContext(req)))
   }
 }

@@ -1,27 +1,26 @@
 import "reflect-metadata"
-import {Arg, GqlContext, GqlCurrentUser, Mutation, Query, Resolver} from "raiton/graphql"
+import {Arg, GqlContext, Mutation, Query, Resolver} from "raiton/graphql"
 import {Authenticate} from "raiton/auth"
 import {t} from "raiton/contracts"
-import type {AuthPrincipal} from "raiton/types"
-import {AiRuntime} from "../kernel.ts"
 import {requestContext} from "../http/helpers.ts"
+import * as C from "../cqrs/contracts.ts"
+import {dispatchCommand, dispatchQuery} from "../cqrs/dispatch.ts"
 
-function ai() {
-  return AiRuntime.require()
-}
-
-/** Optional GraphQL surface delegating to the same gateway and guards as REST. */
+/** Optional GraphQL surface delegating to the same CQRS handlers as REST. */
 @Resolver("AiQuery")
 @Authenticate("jwt")
 export class AiGraphQLResolver {
   @Query("models", {result: t.array(t.any())})
-  models(@Arg("provider", t.optional(t.string())) provider?: string) {
-    return ai().catalog.list({provider})
+  models(
+    @Arg("provider", t.optional(t.string())) provider?: string,
+    @GqlContext() context?: any,
+  ) {
+    return dispatchQuery(C.ListModelsQuery, {provider}, requestContext(context))
   }
 
   @Query("usage", {result: t.any()})
-  usage(@GqlCurrentUser() principal: AuthPrincipal | null) {
-    return ai().usage.summary(principal?.attributes?.tenantId as string | undefined)
+  usage(@GqlContext() context?: any) {
+    return dispatchQuery(C.UsageSummaryQuery, {}, requestContext(context))
   }
 
   @Query("routeExplain", {result: t.any()})
@@ -30,12 +29,18 @@ export class AiGraphQLResolver {
     @Arg("model", t.optional(t.string())) model?: string,
     @GqlContext() context?: any,
   ) {
-    return ai().gateway.explain({capability: (capability ?? "chat") as any, model}, requestContext(context))
+    return dispatchCommand(C.RouteExplainCommand, {
+      capability: capability ?? "chat",
+      model,
+    }, requestContext(context))
   }
 
   @Query("prompts", {result: t.array(t.any())})
-  prompts(@Arg("name", t.optional(t.string())) name?: string) {
-    return ai().prompts.list(name)
+  prompts(
+    @Arg("name", t.optional(t.string())) name?: string,
+    @GqlContext() context?: any,
+  ) {
+    return dispatchQuery(C.ListPromptsQuery, {name}, requestContext(context))
   }
 
   @Mutation("chat", {result: t.any()})
@@ -44,7 +49,7 @@ export class AiGraphQLResolver {
     @Arg("model", t.optional(t.string())) model?: string,
     @GqlContext() context?: any,
   ) {
-    return ai().gateway.chat({prompt, model}, requestContext(context))
+    return dispatchCommand(C.ChatCommand, {prompt, model}, requestContext(context))
   }
 
   @Mutation("embed", {result: t.any()})
@@ -53,6 +58,6 @@ export class AiGraphQLResolver {
     @Arg("model", t.optional(t.string())) model?: string,
     @GqlContext() context?: any,
   ) {
-    return ai().gateway.embed({input, model}, requestContext(context))
+    return dispatchCommand(C.EmbedCommand, {input, model}, requestContext(context))
   }
 }

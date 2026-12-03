@@ -1,10 +1,11 @@
-import {Authenticate, CurrentUser, Public} from "raiton/auth"
+import {Authenticate, Public} from "raiton/auth"
 import {Body, Controllable, Get, HealthCheck, Param, Post, Query, Req} from "raiton/framework"
 import {Input, Output} from "raiton/contracts"
-import type {AuthPrincipal} from "raiton/types"
-import {AiRuntime} from "../kernel.ts"
 import {requestContext, run} from "../http/helpers.ts"
+import {sseFromEvents, sseResponse} from "../http/sse.ts"
 import {aiHealth} from "../plugin.ts"
+import * as C from "../cqrs/contracts.ts"
+import {dispatchCommand, dispatchQuery} from "../cqrs/dispatch.ts"
 import {
   ChatBody,
   EmbedBody,
@@ -16,8 +17,20 @@ import {
   View,
 } from "../http/contracts.ts"
 
-function ai() {
-  return AiRuntime.require()
+function header(context: any, name: string): string {
+  const value = context?.req?.headers?.get?.(name) ?? context?.req?.headers?.[name] ?? context?.headers?.[name]
+  return String(value ?? "").toLowerCase()
+}
+
+function wantsJson(context: any, format?: string): boolean {
+  if (format === "json") return true
+  if (format === "sse") return false
+  const accept = header(context, "accept")
+  return accept.includes("application/json") && !accept.includes("text/event-stream")
+}
+
+function wantsSse(context: any): boolean {
+  return header(context, "accept").includes("text/event-stream")
 }
 
 @Controllable("/ai")
@@ -35,36 +48,56 @@ export class GatewayController {
   @Input(ChatBody)
   @Output(View)
   chat(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.chat(body, requestContext(req)))
+    return run(() => dispatchCommand(C.ChatCommand, body, requestContext(req)))
   }
 
   @Post("/chat/stream")
   @Authenticate("jwt")
   @Input(ChatBody)
   @Output(View)
-  async stream(@Body() body: any, @Req() req: any) {
+  async stream(
+    @Body() body: any,
+    @Req() req: any,
+    @Query("format") format?: string,
+  ) {
     return run(async () => {
-      const stream = await ai().gateway.chatStream(body, requestContext(req))
-      const events = []
-      for await (const event of stream.events) events.push(event)
-      return {sessionId: stream.sessionId, requestId: stream.requestId, route: stream.route, events}
+      const stream = await dispatchCommand<any>(C.ChatStreamCommand, body, requestContext(req))
+      if (wantsJson(req, format)) {
+        const events = []
+        for await (const event of stream.events) events.push(event)
+        return {sessionId: stream.sessionId, requestId: stream.requestId, route: stream.route, events}
+      }
+      return sseResponse(stream.events, {
+        requestId: stream.requestId,
+        onCancel: async () => {
+          await dispatchCommand(C.StreamCancelCommand, {sessionId: stream.sessionId}, requestContext(req))
+        },
+      })
     })
   }
 
   @Get("/stream/:id")
   @Authenticate("jwt")
   @Output(View)
-  replay(@Param("id") id: string, @Query("lastEventId") lastEventId?: string) {
-    return run(async () => ({
-      session: await ai().streams.session(id),
-      events: await ai().streams.replay(id, lastEventId === undefined ? -1 : Number(lastEventId)),
-    }))
+  replay(
+    @Param("id") id: string,
+    @Query("lastEventId") lastEventId?: string,
+    @Req() req?: any,
+  ) {
+    return run(async () => {
+      const result = await dispatchQuery<any>(C.StreamReplayQuery, {
+        sessionId: id,
+        lastEventId: lastEventId === undefined ? -1 : Number(lastEventId),
+      }, requestContext(req))
+      if (wantsSse(req)) return sseFromEvents(result.events)
+      return result
+    })
   }
 
   @Post("/stream/:id/cancel")
   @Authenticate("jwt")
-  cancel(@Param("id") id: string) {
-    return run(async () => ai().streams.cancel(id))
+  cancel(@Param("id") id: string, @Req() req: any) {
+    return run(() => dispatchCommand(C.StreamCancelCommand, {sessionId: id}, requestContext(req)))
   }
 
   @Post("/embed")
@@ -72,7 +105,7 @@ export class GatewayController {
   @Input(EmbedBody)
   @Output(View)
   embed(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.embed(body, requestContext(req)))
+    return run(() => dispatchCommand(C.EmbedCommand, body, requestContext(req)))
   }
 
   @Post("/rerank")
@@ -80,7 +113,7 @@ export class GatewayController {
   @Input(RerankBody)
   @Output(View)
   rerank(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.rerank(body, requestContext(req)))
+    return run(() => dispatchCommand(C.RerankCommand, body, requestContext(req)))
   }
 
   @Post("/image")
@@ -88,7 +121,7 @@ export class GatewayController {
   @Input(ImageBody)
   @Output(View)
   image(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.image(body, requestContext(req)))
+    return run(() => dispatchCommand(C.ImageCommand, body, requestContext(req)))
   }
 
   @Post("/transcribe")
@@ -96,7 +129,7 @@ export class GatewayController {
   @Input(TranscribeBody)
   @Output(View)
   transcribe(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.transcribe(body, requestContext(req)))
+    return run(() => dispatchCommand(C.TranscribeCommand, body, requestContext(req)))
   }
 
   @Post("/speech")
@@ -104,7 +137,7 @@ export class GatewayController {
   @Input(SpeechBody)
   @Output(View)
   speech(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.speak(body, requestContext(req)))
+    return run(() => dispatchCommand(C.SpeechCommand, body, requestContext(req)))
   }
 
   @Post("/moderate")
@@ -112,14 +145,14 @@ export class GatewayController {
   @Input(ModerateBody)
   @Output(View)
   moderate(@Body() body: any, @Req() req: any) {
-    return run(() => ai().gateway.moderate(body, requestContext(req)))
+    return run(() => dispatchCommand(C.ModerateCommand, body, requestContext(req)))
   }
 
   @Get("/models")
   @Authenticate("jwt")
   @Output(View)
-  models(@Query("provider") provider?: string, @Query("capability") capability?: string) {
-    return run(() => ai().catalog.list({provider, capability: capability as any}))
+  models(@Query("provider") provider?: string, @Query("capability") capability?: string, @Req() req?: any) {
+    return run(() => dispatchQuery(C.ListModelsQuery, {provider, capability}, requestContext(req)))
   }
 
   @Get("/route/explain")
@@ -132,7 +165,11 @@ export class GatewayController {
     @Query("prompt") prompt?: string,
     @Req() req?: any,
   ) {
-    return run(() => ai().gateway.explain({capability: (capability ?? "chat") as any, provider, model, prompt}, requestContext(req)))
+    return run(() => dispatchCommand(
+      C.RouteExplainCommand,
+      {capability: capability ?? "chat", provider, model, prompt},
+      requestContext(req),
+    ))
   }
 }
 
@@ -142,20 +179,20 @@ export class CompatController {
   @Authenticate("jwt")
   @Output(View)
   chat(@Body() body: any, @Req() req: any) {
-    return run(() => ai().compat.chatCompletions(body, requestContext(req)))
+    return run(() => dispatchCommand(C.CompatChatCommand, {body}, requestContext(req)))
   }
 
   @Post("/embeddings")
   @Authenticate("jwt")
   @Output(View)
   embeddings(@Body() body: any, @Req() req: any) {
-    return run(() => ai().compat.embeddings(body, requestContext(req)))
+    return run(() => dispatchCommand(C.CompatEmbeddingsCommand, {body}, requestContext(req)))
   }
 
   @Get("/models")
   @Authenticate("jwt")
   @Output(View)
-  models() {
-    return run(() => ai().compat.models())
+  models(@Req() req: any) {
+    return run(() => dispatchQuery(C.CompatModelsQuery, {}, requestContext(req)))
   }
 }
