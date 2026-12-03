@@ -7,6 +7,12 @@ public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+Convergence des surfaces sur CQRS, SSE réel avec annulation au fournisseur,
+application des capacités et des scopes, et observabilité du chemin de
+données. Aucun changement cassant : les ajouts de contrat sont optionnels.
+
 ### Ajouté
 
 - **Convergence CQRS** : REST, GraphQL et CLI délèguent désormais aux contrats
@@ -122,6 +128,7 @@ golden path hors ligne.
   catalogue d'erreurs (`docs/errors.*`), `AGENTS.md` et exemples exécutables.
 - **Tests** : 85 tests de contrat, d'intégration, de sécurité et de CLI.
 
-[Unreleased]: https://github.com/protorians/raiton-ai/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/protorians/raiton-ai/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/protorians/raiton-ai/releases/tag/v0.3.0
 [0.2.0]: https://github.com/protorians/raiton-ai/releases/tag/v0.2.0
 [0.1.0]: https://github.com/protorians/raiton-ai/releases/tag/v0.1.0
