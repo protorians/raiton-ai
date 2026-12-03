@@ -337,6 +337,7 @@ export class HttpProvider implements ProviderAdapter {
       let index = 0
       yield {id: `${index++}`, type: "start", data: {model: response.model, provider: this.name}}
       for (const chunk of response.content.match(/.{1,20}/gs) ?? [response.content]) {
+        if (request.signal?.aborted) throw new AiError(AI_ERRORS.STREAM_CANCELLED)
         yield {id: `${index++}`, type: "delta", data: {content: chunk}}
       }
       for (const call of response.toolCalls ?? []) yield {id: `${index++}`, type: "tool_call_delta", data: {toolCall: call}}
@@ -359,6 +360,7 @@ export class HttpProvider implements ProviderAdapter {
         stream_options: {include_usage: true},
       }),
       redirect: "manual",
+      signal: request.signal,
     })
     if (response.status >= 300 && response.status < 400) {
       throw new AiError(AI_ERRORS.SSRF_BLOCKED, {reason: "redirect-blocked", status: response.status, provider: this.name})

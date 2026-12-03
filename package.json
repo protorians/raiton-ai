@@ -24,6 +24,7 @@
     "./cli": "./source/bin/index.ts",
     "./commands/*": "./source/commands/*.ts",
     "./http/contracts": "./source/http/contracts.ts",
+    "./http/sse": "./source/http/sse.ts",
     "./persistence": "./source/persistence/generator.ts",
     "./commands/definitions": "./source/commands/definitions.ts",
     "./providers": "./source/providers/index.ts"

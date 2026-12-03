@@ -21,7 +21,7 @@ import type {
   TranscriptionResponse,
 } from "../types.ts"
 import {estimateMessagesTokens, estimateTokens} from "../utils/tokens.ts"
-import {AiError, errorFor} from "../errors.ts"
+import {AI_ERRORS, AiError, errorFor} from "../errors.ts"
 import {sha256} from "../utils/crypto.ts"
 
 const PROVIDER_CAPABILITIES: ProviderCapabilities = {
@@ -117,14 +117,32 @@ export class FakeProvider implements ProviderAdapter {
     })
   }
 
-  private async delay(ms?: number): Promise<void> {
+  private async delay(ms?: number, signal?: AbortSignal): Promise<void> {
     const total = ms ?? this.options.latencyMs ?? 0
-    if (total > 0) await new Promise(resolve => setTimeout(resolve, total))
+    if (total <= 0) {
+      if (signal?.aborted) throw new AiError(AI_ERRORS.STREAM_CANCELLED)
+      return
+    }
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new AiError(AI_ERRORS.STREAM_CANCELLED))
+        return
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort)
+        resolve()
+      }, total)
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(new AiError(AI_ERRORS.STREAM_CANCELLED))
+      }
+      signal?.addEventListener("abort", onAbort, {once: true})
+    })
   }
 
   async chat(request: ChatRequest): Promise<ChatResponse> {
     const step = this.stepCall()
-    await this.delay(step?.delayMs)
+    await this.delay(step?.delayMs, request.signal)
     const model = request.model || this.options.model || "fake-chat"
     const content = step?.content ?? summarise(request)
     const toolCalls = step?.toolCalls ?? []
@@ -146,7 +164,8 @@ export class FakeProvider implements ProviderAdapter {
     let index = 0
     yield {id: `${index++}`, type: "start", data: {model: response.model, provider: this.name}}
     for (const chunk of response.content.match(/.{1,12}/gs) ?? [response.content]) {
-      await this.delay(Math.min(this.options.latencyMs ?? 0, 10))
+      await this.delay(Math.min(this.options.latencyMs ?? 0, 10), request.signal)
+      if (request.signal?.aborted) throw new AiError(AI_ERRORS.STREAM_CANCELLED)
       yield {id: `${index++}`, type: "delta", data: {content: chunk}}
     }
     if (response.toolCalls?.length) {

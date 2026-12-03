@@ -339,6 +339,8 @@ export interface ChatRequest {
   toolChoice?: "auto" | "none" | "required" | {name: string}
   responseSchema?: Record<string, unknown>
   metadata?: Record<string, unknown>
+  /** Cancellation signal propagated to the provider transport. */
+  signal?: AbortSignal
 }
 
 export interface ProviderUsage {

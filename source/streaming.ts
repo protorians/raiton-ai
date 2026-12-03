@@ -31,10 +31,17 @@ export function assembleToolCallDeltas(events: StreamEvent[]): Array<{id: string
 }
 
 export class StreamManager {
+  private readonly cancellations = new Map<string, AbortController>()
+
   constructor(
     private readonly adapter: AiAdapter,
     private readonly config: AiModuleConfig,
   ) {}
+
+  /** Register the provider cancellation channel for a live session. */
+  register(sessionId: string, controller: AbortController): void {
+    this.cancellations.set(sessionId, controller)
+  }
 
   async open(requestId: string, ctx: AiContext = {}): Promise<StreamSession> {
     return this.adapter.streamSessions.create({
@@ -72,6 +79,8 @@ export class StreamManager {
 
   async cancel(sessionId: string): Promise<StreamSession> {
     const session = await this.requireSession(sessionId)
+    this.cancellations.get(sessionId)?.abort()
+    this.cancellations.delete(sessionId)
     return (await this.adapter.streamSessions.update(sessionId, {
       state: "cancelled",
       cancelledAt: new Date().toISOString(),
@@ -107,10 +116,16 @@ export class StreamManager {
       await this.close(sessionId, "closed")
     } catch (error) {
       const aiError = isAiError(error) ? error : new AiError(AI_ERRORS.STREAM_DISCONNECTED, {message: String((error as any)?.message ?? error)})
+      if (aiError.code === AI_ERRORS.STREAM_CANCELLED.code) {
+        await this.close(sessionId, "cancelled")
+        return
+      }
       const event = await this.append(sessionId, {type: "error", data: {code: aiError.code, message: aiError.message}}).catch(() => null)
       if (event) yield event
       await this.close(sessionId, "failed")
       throw aiError
+    } finally {
+      this.cancellations.delete(sessionId)
     }
   }
 
