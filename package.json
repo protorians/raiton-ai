@@ -46,7 +46,8 @@
   ],
   "scripts": {
     "test": "bun test tests",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bench": "bun run benchmarks/gateway.bench.ts"
   },
   "dependencies": {
     "commander": "^14.0.2",
