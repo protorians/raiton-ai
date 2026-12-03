@@ -2,10 +2,7 @@
 
 > Passerelle multi-fournisseurs, prompts versionnés, outils, coûts, guardrails, cache et évaluations pour Raiton.
 
-**Version du contrat** : `1.0.0`  
-**Paquet** : `@raiton/ai`  
-**Framework** : Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)  
-**Statut** : implémentation de référence (L0 → L5), adaptateur mémoire et fournisseur fake inclus.
+[English](./README.md) | **Français**
 
 ## Démarrage sans clé
 
@@ -45,7 +42,7 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 
 - **REST** : `GatewayController` (`/ai/chat`, `/ai/embed`, `/ai/rerank`, `/ai/image`, `/ai/transcribe`, `/ai/speech`, `/ai/moderate`, `/ai/models`, `/ai/route/explain`) et `AiAdminController` (usage, coût, prompts, évals, expériences, lots, politiques, audit).
 - **GraphQL** : resolver optionnel délégué aux mêmes services.
-- **MCP** : les contrats CQRS (`ai.chat`, `ai.embed`, `ai.rerank`, `ai.models`, `ai.cost`, `ai.prompt`, `ai.eval`, `ai.route.explain`, etc.) sont prêts à être exposés par le serveur MCP Raiton.
+- **MCP** : un serveur runtime (`AiMcpServer`) enregistre `ai.chat`, `ai.embed`, `ai.rerank`, `ai.image`, `ai.transcribe`, `ai.speech`, `ai.models`, `ai.cost`, `ai.prompt` et `ai.route.explain` avec scopes, ressources et prompts.
 - **CLI** : `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`, `add`, `remove`, `capabilities`, `upgrade`.
 - **Compatible OpenAI** : `CompatController` (`/v1/*`).
 
@@ -66,7 +63,7 @@ source/
   cli/, commands/                      DX
   persistence/                         modèle canonique + générateur ORM
   plugin.ts, kernel.ts                 intégration Raiton
-tests/                                 85 tests unitaires et d'intégration
+tests/                                 115 tests unitaires et d'intégration
 ```
 
 ## Sécurité

@@ -2,10 +2,7 @@
 
 > Provider-agnostic gateway with versioned prompts, tools, cost, guardrails, cache and evaluations for Raiton.
 
-**Contract version**: `1.0.0`  
-**Package**: `@raiton/ai`  
-**Framework**: Raiton `6.20.0-beta.41` (`>=6.20.0-beta.41 <7.0.0`)  
-**Status**: reference implementation (L0 → L5) with an in-memory adapter and a deterministic fake provider.
+**English** | [Français](./README.fr.md)
 
 ## Start without a key
 
@@ -45,7 +42,7 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 
 - **REST**: `GatewayController` and `AiAdminController`.
 - **GraphQL**: optional resolver delegating to the same services.
-- **MCP**: CQRS contracts (`ai.chat`, `ai.embed`, `ai.rerank`, `ai.models`, `ai.cost`, `ai.prompt`, `ai.eval`, `ai.route.explain`, …) are ready for the Raiton MCP server.
+- **MCP**: a runtime server (`AiMcpServer`) registers `ai.chat`, `ai.embed`, `ai.rerank`, `ai.image`, `ai.transcribe`, `ai.speech`, `ai.models`, `ai.cost`, `ai.prompt` and `ai.route.explain` with scopes, resources and prompts.
 - **CLI**: `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`, `add`, `remove`, `capabilities`, `upgrade`.
 - **OpenAI-compatible**: `CompatController` (`/v1/*`).
 

@@ -25,6 +25,7 @@ No key, network or provider account is required with the `fake` preset.
 - `@raiton/ai/plugin` — `AiPlugin`, `aiHealth`, `setAiAdapter`.
 - `@raiton/ai/providers` — `FakeProvider`, `HttpProvider`, `ProviderRegistry`.
 - `@raiton/ai/cli` — standalone CLI.
+- `AiMcpServer` — runtime MCP server with scoped tools, resources and prompts.
 - `raiton/ai` Raiton config key and `raiton ai <command>` CLI namespace.
 
 ## Core usage
@@ -60,10 +61,16 @@ catalog. Never build a second kernel inside a handler.
 ## Commands
 
 ```bash
-bun test tests          # 80+ tests
+bun test tests          # 115 tests
 bun run typecheck       # tsc --noEmit
+bun run bench           # NFR reference harness
 bun source/bin/index.ts ai capabilities --json
 ```
+
+## Migrating from a provider SDK
+
+See [`docs/migration.md`](./docs/migration.md) for OpenAI/Anthropic/raw-fetch
+mappings, tenant resolution, idempotency, streaming, tools and persistence.
 
 ## Adding a provider
 

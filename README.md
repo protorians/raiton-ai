@@ -1,125 +1,121 @@
-# `@raiton/ai` — Gateway IA
+# `@raiton/ai` — AI Gateway
 
-> Passerelle multi-fournisseurs, prompts versionnés, outils, coûts, guardrails, cache et évaluations.
+> Provider-agnostic gateway, versioned prompts, tools, costs, guardrails, cache and evaluations.
 
-**Famille** : IA & Agents  
-**Vague** : Vague 1 — Agent-native  
-**Priorité** : P0  
-**Statut** : implémenté — révision 2 (socle L0 → L5, adaptateur mémoire et fake provider)  
-**Framework cible** : Raiton `6.20.0-beta.41` (plage supportée vérifiée au démarrage)
+**English** | [Français](./README.fr.md)
 
-## Rôle
+## Role
 
-`@raiton/ai` est la passerelle IA indépendante des fournisseurs. Elle unifie les appels de complétion, d'embeddings, de rerank, d'images, d'audio et de modération derrière des contrats schema-first, et fournit le routage, les prompts versionnés, les outils, les guardrails, le suivi des coûts, le cache, les évaluations et l'observabilité. Elle ne contient aucune logique d'agent : elle est le socle modèle consommé par `@raiton/agents`, `@raiton/knowledge`, `@raiton/studio` et les modules métier.
+`@raiton/ai` is the provider-agnostic AI gateway. It unifies completion, embedding, rerank, image, audio and moderation calls behind schema-first contracts, and provides routing, versioned prompts, tools, guardrails, cost tracking, cache, evaluations and observability. It contains no agent logic: it is the model foundation consumed by `@raiton/agents`, `@raiton/knowledge`, `@raiton/studio` and business modules.
 
-## Démarrer sans clé (5 minutes)
+## Start without a key (5 minutes)
 
-Le module fournit un fournisseur fake déterministe pour découvrir la gateway hors ligne, sans compte ni secret.
+The module ships a deterministic fake provider so you can explore the gateway offline, with no account or secret.
 
 ```bash
 bun add @raiton/ai
 bunx raiton ai init --preset fake
 bunx raiton ai doctor
-bunx raiton ai chat "Résume ce texte en une phrase." --provider fake --explain
-bunx raiton ai embed "bonjour" --provider fake
+bunx raiton ai chat "Summarize this text in one sentence." --provider fake --explain
+bunx raiton ai embed "hello" --provider fake
 bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 ```
 
-`init` génère une configuration versionnable, un plugin, un adaptateur de persistance en mémoire, un `FakeProvider`, un plan de migration, un manifeste, un exemple de prompt typé et un dataset d'évaluation d'exemple. `doctor` vérifie la configuration, les dépendances, les migrations et la santé des fournisseurs.
+`init` generates a versionable configuration, a plugin, an in-memory persistence adapter, a `FakeProvider`, a migration plan, a manifest, a typed prompt sample and a sample evaluation dataset. `doctor` checks the configuration, dependencies, migrations and provider health.
 
-> L'évaluation du golden path est un runner de démonstration déterministe (L0). Les évaluations complètes, juges calibrés et portes CI arrivent en L4.
+> Golden-path evaluation is a deterministic demo runner (L0). Full evaluations, calibrated judges and CI gates arrive in L4.
 
-## Capacités
+## Capabilities
 
-| Capacité | Description | Dépend de |
+| Capability | Description | Depends on |
 |---|---|---|
-| `providers` | Connecteurs OpenAI, Anthropic, Google, Mistral, Azure, Bedrock, Ollama et compatibles. | — |
-| `models` | Catalogue versionné et signé : capacités, limites, modalités, tarifs, retrait. | providers |
-| `routing` | Sélection par contraintes, coût, latence, qualité, résidence ; fallback et dégradation. | models |
-| `streaming` | SSE/WebSocket, événements typés, reprise, annulation, coût partiel. | models |
-| `prompts` | Prompts immuables, variables typées, partials, locales, A/B, revue, signature, rollback. | models |
-| `tools` | *Function calling*, appels parallèles, validation ; la gateway n'exécute pas les outils. | prompts |
-| `guardrails` | PII, injection directe/indirecte, modération, sortie sûre, modes de défaillance. | prompts |
-| `usage` | Registre immuable, quotas, budgets, réservations, réconciliation, refacturation. | providers |
-| `cache` | Cache exact et sémantique opt-in, clé canonique, invalidation, intégrité. | models |
-| `evals` | Datasets, scorers, juges calibrés, comparaisons statistiques, portes CI. | prompts |
-| `experiments` | A/B, canary, shadow, exposition stable, arrêt automatique. | evals, routing |
-| `multimodal` | Vision, image, transcription, synthèse vocale, repli explicite. | models |
-| `batches` | Traitements asynchrones par lots avec reprise et réconciliation. | providers, usage |
-| `governance` | Résidence, BYOK, allowlist, classification, rétention, DSR, audit, *kill switch*. | auth, vault, compliance (optionnels) |
-| `compat` | Endpoint compatible OpenAI avec les mêmes gardes. | routing, guardrails |
-| `prompt-ops` | Lint, diff, playground, estimation de coût, comparaison de versions. | prompts |
-| `cost-ops` | Prévision, alertes, refacturation, export. | usage |
+| `providers` | OpenAI, Anthropic, Google, Mistral, Azure, Bedrock, Ollama and compatible connectors. | — |
+| `models` | Versioned and signed catalog: capabilities, limits, modalities, prices, retirement. | providers |
+| `routing` | Selection by constraints, cost, latency, quality, residency; fallback and degradation. | models |
+| `streaming` | SSE/WebSocket, typed events, resume, cancellation, partial cost. | models |
+| `prompts` | Immutable prompts, typed variables, partials, locales, A/B, review, signature, rollback. | models |
+| `tools` | Function calling, parallel calls, validation; the gateway does not execute tools. | prompts |
+| `guardrails` | PII, direct/indirect injection, moderation, safe output, failure modes. | prompts |
+| `usage` | Immutable registry, quotas, budgets, reservations, reconciliation, rebilling. | providers |
+| `cache` | Opt-in exact and semantic cache, canonical key, invalidation, integrity. | models |
+| `evals` | Datasets, scorers, calibrated judges, statistical comparisons, CI gates. | prompts |
+| `experiments` | A/B, canary, shadow, stable exposure, automatic stop. | evals, routing |
+| `multimodal` | Vision, image, transcription, speech synthesis, explicit fallback. | models |
+| `batches` | Asynchronous batch processing with resume and reconciliation. | providers, usage |
+| `governance` | Residency, BYOK, allowlist, classification, retention, DSR, audit, kill switch. | auth, vault, compliance (optional) |
+| `compat` | OpenAI-compatible endpoint with the same guards. | routing, guardrails |
+| `prompt-ops` | Lint, diff, playground, cost estimation, version comparison. | prompts |
+| `cost-ops` | Forecast, alerts, rebilling, export. | usage |
 
 ## Surfaces
 
-- **REST** : routes générées depuis les contrats schema-first, OpenAPI et client typé.
-- **GraphQL** : surface optionnelle déléguée aux mêmes handlers et gardes.
-- **MCP** : `ai.chat`, `ai.embed`, `ai.rerank`, `ai.transcribe`, `ai.speech`, `ai.image`, `ai.models`, `ai.cost`, `ai.prompt`, `ai.eval`, `ai.route.explain`, avec ressources et prompts MCP.
-- **CLI** : `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`.
-- **Compatible OpenAI** : `/v1/chat/completions`, `/v1/embeddings`, `/v1/models` (optionnel, mêmes auth, tenant, quotas et guardrails).
-- **Studio** : ressources d'administration générées depuis les contrats.
+- **REST**: routes generated from schema-first contracts, OpenAPI and typed client.
+- **GraphQL**: optional surface delegating to the same handlers and guards.
+- **MCP**: `ai.chat`, `ai.embed`, `ai.rerank`, `ai.transcribe`, `ai.speech`, `ai.image`, `ai.models`, `ai.cost`, `ai.prompt`, `ai.eval`, `ai.route.explain`, with MCP resources and prompts.
+- **CLI**: `raiton ai init`, `doctor`, `generate`, `providers`, `models`, `prices`, `chat`, `embed`, `rerank`, `transcribe`, `speak`, `image`, `cost`, `usage`, `eval`, `experiment`, `batch`, `prompt`, `cache`, `route`, `policy`, `compat`, `playground`.
+- **OpenAI-compatible**: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models` (optional, same auth, tenant, quotas and guardrails).
+- **Studio**: admin resources generated from the contracts.
 
-## Dépendances et direction
+## Dependencies and direction
 
-| Module | Relation | Règle |
+| Module | Relationship | Rule |
 |---|---|---|
-| `@raiton/agents` | Consommateur | Consomme les modèles, outils et sorties structurées ; jamais importé par `ai`. |
-| `@raiton/knowledge` | Consommateur | Consomme les embeddings et le rerank ; jamais importé par `ai`. |
-| `@raiton/studio` | Consommateur | Génère ses ressources depuis les contrats ; jamais importé par `ai`. |
-| `@raiton/payments` | Consommateur | Consomme l'usage et les quotas ; jamais importé par `ai`. |
-| `@raiton/auth` | Hook optionnel | Principal, scopes, quotas ; un mode local minimal est fourni. |
-| `@raiton/vault` | Hook optionnel | Secrets, chiffrement, signature, rotation, index aveugle ; un resolver local est fourni. |
-| `@raiton/compliance` | Hook optionnel | Classification, rétention, DSR, preuve ; une politique locale est fournie. |
-| `@raiton/storage` | Hook optionnel | Médias et sorties de lots ; un adaptateur local est fourni pour les tests. |
+| `@raiton/agents` | Consumer | Consumes models, tools and structured outputs; never imported by `ai`. |
+| `@raiton/knowledge` | Consumer | Consumes embeddings and rerank; never imported by `ai`. |
+| `@raiton/studio` | Consumer | Generates its resources from the contracts; never imported by `ai`. |
+| `@raiton/payments` | Consumer | Consumes usage and quotas; never imported by `ai`. |
+| `@raiton/auth` | Optional hook | Principal, scopes, quotas; a minimal local mode is provided. |
+| `@raiton/vault` | Optional hook | Secrets, encryption, signing, rotation, blind index; a local resolver is provided. |
+| `@raiton/compliance` | Optional hook | Classification, retention, DSR, evidence; a local policy is provided. |
+| `@raiton/storage` | Optional hook | Media and batch outputs; a local adapter is provided for tests. |
 
-## Spécifications
+## Specifications
 
-| Code | Spécification | Priorité | Statut |
+| Code | Specification | Priority | Status |
 |---|---|---|---|
-| 001 | [Socle `@raiton/ai`](./specs/001-ai-foundation/spec.md) | P0 | Révision 2 — implémentée |
-| 001-I | [Traçabilité d'implémentation](./specs/001-ai-foundation/implementation.md) | — | 85 tests, typecheck vert |
-| 001-Q | [Checklist de qualité](./specs/001-ai-foundation/checklists/requirements.md) | — | À revalider |
-| 001-C | [Challenge et décisions](./specs/001-ai-foundation/challenge.md) | — | Révision 2 |
-| 001-E | [Catalogue d'erreurs](./specs/001-ai-foundation/annexes/error-catalog.md) | — | Révision 2 |
+| 001 | [`@raiton/ai` foundation](./specs/001-ai-foundation/spec.md) | P0 | Revision 2 — implemented |
+| 001-I | [Implementation traceability](./specs/001-ai-foundation/implementation.md) | — | 115 tests, typecheck green |
+| 001-Q | [Quality checklist](./specs/001-ai-foundation/checklists/requirements.md) | — | To revalidate |
+| 001-C | [Challenge and decisions](./specs/001-ai-foundation/challenge.md) | — | Revision 2 |
+| 001-E | [Error catalogue](./specs/001-ai-foundation/annexes/error-catalog.md) | — | Revision 2 |
 
-Les specs `002` à `006` seront extraites après validation du socle : prompts/outils, confiance/gouvernance, évaluations/expériences, multimodal/lots/cost-ops, compatibilité/DX.
+Specs `002` through `006` will be extracted once the foundation is validated: prompts/tools, trust/governance, evaluations/experiments, multimodal/batches/cost-ops, compatibility/DX.
 
-## Standard « Raiton Module 2026 »
+## "Raiton Module 2026" standard
 
-La révision 2 définit la **cible**. L'implémentation de référence couvre les cases ci-dessous.
+Revision 2 defines the **target**. The reference implementation covers the boxes below.
 
-- [x] Capacités activables et configuration validée.
-- [x] Contrat d'adaptateur, adaptateur de persistance in-memory, fake provider et génération ORM.
-- [x] Contrats schema-first → REST, OpenAPI, client, MCP, structured outputs.
-- [x] CQRS, événements, files, outbox et idempotence.
-- [x] CLI, diagnostic, migrations et ressources Studio.
-- [x] Hooks vault, compliance et IA optionnels.
-- [x] Documentation FR/EN, tests, snapshots et catalogue d'erreurs.
+- [x] Capabilities can be enabled and configuration is validated.
+- [x] Adapter contract, in-memory persistence adapter, fake provider and ORM generation.
+- [x] Schema-first contracts → REST, OpenAPI, client, MCP, structured outputs.
+- [x] CQRS, events, queues, outbox and idempotency.
+- [x] CLI, diagnostics, migrations and Studio resources.
+- [x] Optional vault, compliance and AI hooks.
+- [x] FR/EN documentation, tests, snapshots and error catalogue.
 
-## Implémentation
+## Implementation
 
-- **Code** : `source/` (kernel, gateway, providers, routing, prompts, tools, guardrails, usage, cache, evals, experiments, multimodal, batches, governance, compat, CQRS, REST, GraphQL, CLI, persistance).
-- **Tests** : `bun test tests` — golden path, fournisseurs fake/HTTP, routage, cache multi-tenant, prompts, outils, guardrails, quotas, évals, expériences, lots, compatibilité, persistance, CLI et sécurité.
-- **Documentation** : [README FR](./README.fr.md), [README EN](./README.en.md), [catalogue d'erreurs FR](./docs/errors.fr.md), [catalogue EN](./docs/errors.md), [`llms.txt`](./llms.txt), [`AGENTS.md`](./AGENTS.md).
-- **Exemples** : [`examples/`](./examples).
+- **Code**: `source/` (kernel, gateway, providers, routing, prompts, tools, guardrails, usage, cache, evals, experiments, multimodal, batches, governance, compat, CQRS, REST, GraphQL, CLI, persistence).
+- **Tests**: `bun test tests` — golden path, fake/HTTP providers, routing, multi-tenant cache, prompts, tools, guardrails, quotas, evals, experiments, batches, compatibility, persistence, CLI and security.
+- **Documentation**: [French README](./README.fr.md), [detailed English guide](./README.en.md), [French error catalogue](./docs/errors.fr.md), [English catalogue](./docs/errors.md), [migration guide](./docs/migration.md), [`llms.txt`](./llms.txt), [`AGENTS.md`](./AGENTS.md).
+- **Examples**: [`examples/`](./examples).
 
-> Les connecteurs HTTP sont fournis ; la signature AWS SigV4 de Bedrock et les uploads binaires média doivent être fournis par l'adaptateur hôte ou un hook `@raiton/storage`. Les specs `002+` restent la référence pour les détails avancés de prompts, confiance, évaluations, multimodal et compatibilité.
+> HTTP connectors are provided, including AWS SigV4 Bedrock signing, OpenAI/Azure transcription and speech synthesis, Google embeddings and Mistral rerank. Persistent binary uploads remain handled by an `@raiton/storage` hook. Specs `002+` remain the reference for advanced prompts, trust, evaluations, multimodal and compatibility details.
 
-## Challenge et garanties
+## Challenge and guarantees
 
-La révision 2 corrige plusieurs failles de la v1 : méga-spec non planifiable, confusion des adaptateurs, absence de *tool calling*, sécurité incomplète, coût non réconciliable, streaming sous-spécifié, cache dangereux, prompts non gouvernés, guardrails sans modes de défaillance et évaluations non fiables. Voir :
+Revision 2 fixes several v1 flaws: unplannable mega-spec, adapter confusion, missing tool calling, incomplete security, unreconcilable cost, under-specified streaming, unsafe cache, ungoverned prompts, guardrails without failure modes and unreliable evaluations. See:
 
-- [Challenge complet](./specs/001-ai-foundation/challenge.md)
-- [Modèle de confiance et invariants](./specs/001-ai-foundation/spec.md) (section 3)
-- [Catalogue d'erreurs](./specs/001-ai-foundation/annexes/error-catalog.md)
+- [Full challenge](./specs/001-ai-foundation/challenge.md)
+- [Trust model and invariants](./specs/001-ai-foundation/spec.md) (section 3)
+- [Error catalogue](./specs/001-ai-foundation/annexes/error-catalog.md)
 
-## Démarrer avec SpecKit
+## Getting started with SpecKit
 
-> Le scaffold `.specify/` et les skills `.agents/skills/` sont mutualisés depuis `raiton-auth`. Copier ces dossiers dans le module (ou exécuter SpecKit depuis le dépôt du module) avant de lancer les commandes.
+> The `.specify/` scaffold and `.agents/skills/` skills are shared from `raiton-auth`. Copy these folders into the module (or run SpecKit from the module repository) before running the commands.
 
 ```bash
-# Depuis le dossier du module
+# From the module directory
 $speckit-clarify specs/001-ai-foundation/spec.md
 $speckit-plan specs/001-ai-foundation/spec.md
 $speckit-tasks specs/001-ai-foundation/spec.md
