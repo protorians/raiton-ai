@@ -82,7 +82,7 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 
 Specs `002` through `006` will be extracted once the foundation is validated: prompts/tools, trust/governance, evaluations/experiments, multimodal/batches/cost-ops, compatibility/DX.
 
-## "Raiton Module 2026" standard
+## "Raiton Bolt 2026" standard
 
 Revision 2 defines the **target**. The reference implementation covers the boxes below.
 

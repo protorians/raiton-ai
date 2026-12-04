@@ -11,11 +11,11 @@
       },
       "devDependencies": {
         "@types/bun": "^1.4.2",
-        "raiton": "^6.20.0-beta.41",
+        "raiton": "^6.20.1-beta.42",
         "typescript": "^7.0.2",
       },
       "peerDependencies": {
-        "raiton": "^6.20.0-beta.41",
+        "raiton": "^6.20.1-beta.42",
       },
     },
   },
@@ -350,7 +350,7 @@
 
     "queue-microtask": ["queue-microtask@1.2.3", "http://69.62.113.10:4873/queue-microtask/-/queue-microtask-1.2.3.tgz", {}, "sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A=="],
 
-    "raiton": ["raiton@6.20.0-beta.41", "http://69.62.113.10:4873/raiton/-/raiton-6.20.0-beta.41.tgz", { "dependencies": { "@protorians/core": "^0.6.13", "@protorians/events-bus": "^0.0.1", "@protorians/logger": "^0.0.10", "@protorians/parameters": "^0.0.5", "@sinclair/typebox": "^0.34.41", "@types/node": "^25.0.3", "argon2": "^0.44.0", "bcrypt": "^6.0.0", "class-validator": "^0.14.3", "commander": "^14.0.2", "dotenv": "^17.2.3", "esbuild": "^0.28.0", "inquirer": "^14.3.1", "reflect-metadata": "^0.2.2" }, "bin": { "raiton": "source/bin/index.ts" } }, "sha512-EXq4qlbxEz4EgB04IbgOvH2bCP1T6GMRRYkHlBM13aq9kJuX2OAeLqjNv8WZpPObSDJccF7c2OvEC1avERtt/Q=="],
+    "raiton": ["raiton@6.20.1-beta.42", "http://69.62.113.10:4873/raiton/-/raiton-6.20.1-beta.42.tgz", { "dependencies": { "@protorians/core": "^0.6.13", "@protorians/events-bus": "^0.0.1", "@protorians/logger": "^0.0.10", "@protorians/parameters": "^0.0.5", "@sinclair/typebox": "^0.34.41", "@types/node": "^25.0.3", "argon2": "^0.44.0", "bcrypt": "^6.0.0", "class-validator": "^0.14.3", "commander": "^14.0.2", "dotenv": "^17.2.3", "esbuild": "^0.28.0", "inquirer": "^14.3.1", "reflect-metadata": "^0.2.2" }, "bin": { "raiton": "source/bin/index.ts" } }, "sha512-/yTfg21m99TyWtmSs7Xj9wnGWQ7yleU4b4hJgWtmH6/GLbN8Al7INqA8Hen8kKKZcNnN+rht8TPAhzTWJSud1g=="],
 
     "read-yaml-file": ["read-yaml-file@1.1.0", "http://69.62.113.10:4873/read-yaml-file/-/read-yaml-file-1.1.0.tgz", { "dependencies": { "graceful-fs": "^4.1.5", "js-yaml": "^3.6.1", "pify": "^4.0.1", "strip-bom": "^3.0.0" } }, "sha512-VIMnQi/Z4HT2Fxuwg5KrY174U1VdUIASQVWXXyqtNRtxSr9IYkn1rsI6Tb6HsrHCmB7gVpNwX6JxPTHcH6IoTA=="],
 
