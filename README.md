@@ -47,6 +47,16 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 | `prompt-ops` | Lint, diff, playground, cost estimation, version comparison. | prompts |
 | `cost-ops` | Forecast, alerts, rebilling, export. | usage |
 
+## Artifact Bridge
+
+The Bolt is consumed through the Raiton **Artifact Bridge**, the default integration path. Its `package.json` declares:
+
+```json
+"raiton": { "artifacts": "./source/artifacts.ts" }
+```
+
+The bridge discovers and mounts `AiPlugin`, `GatewayController`, `AiAdminController`, `AiMaintenanceScheduler`, `AiBatchProcessor`, `AiMcpServer`, the CQRS handlers, events, GraphQL resolvers and HTTP contracts. Application code does not call `app.register(new AiPlugin())` or mount a controller manually. The programmatic plugin stays available through `@raiton/ai/plugin` for integrations outside the bridge.
+
 ## Surfaces
 
 - **REST**: routes generated from schema-first contracts, OpenAPI and typed client.

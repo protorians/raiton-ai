@@ -38,6 +38,16 @@ bunx raiton ai eval --dataset ./ai/evals/demo.jsonl --provider fake
 | `compat` | `/v1/chat/completions`, `/v1/embeddings`, `/v1/models` avec les mêmes gardes. |
 | `prompt-ops`, `cost-ops` | Lint/diff/playground et prévision/export/refacturation. |
 
+## Artifact Bridge
+
+Le Bolt se consomme via l'**Artifact Bridge** Raiton, chemin d'intégration par défaut. Son `package.json` déclare :
+
+```json
+"raiton": { "artifacts": "./source/artifacts.ts" }
+```
+
+Le bridge découvre et monte `AiPlugin`, `GatewayController`, `AiAdminController`, `AiMaintenanceScheduler`, `AiBatchProcessor`, `AiMcpServer`, les handlers CQRS, les événements, les resolvers GraphQL et les contrats HTTP. Le code applicatif n'appelle pas `app.register(new AiPlugin())` et ne monte aucun contrôleur à la main. Le plugin programmatique reste disponible via `@raiton/ai/plugin` pour les intégrations hors bridge.
+
 ## Surfaces
 
 - **REST** : `GatewayController` (`/ai/chat`, `/ai/chat/stream`, `/ai/embed`, `/ai/rerank`, `/ai/image`, `/ai/transcribe`, `/ai/speech`, `/ai/moderate`, `/ai/models`, `/ai/route/explain`) et `AiAdminController` (usage, coût, prompts, évals, expériences, lots, politiques, audit).
