@@ -1,3 +1,5 @@
+**English** | [Français](./migration.fr.md)
+
 # Migration guide — replacing a provider SDK with `@raiton/ai`
 
 This guide maps the common SDK calls to the gateway contract. The goal is to

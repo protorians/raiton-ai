@@ -56,7 +56,7 @@ Before adding a capability:
 - Implement the service with typed errors from `source/errors.ts`.
 - Expose CQRS + HTTP + CLI (and GraphQL when useful).
 - Add tests covering success, refusal, tenant isolation and no-secret logs.
-- Update `README.fr.md`, `README.en.md`, `llms.txt`, `docs/errors.*` and `specs/`.
+- Update `README.md`, `README.fr.md`, `llms.txt`, `docs/errors.*`, `docs/migration.*` and `specs/`.
 
 ## Provider checklist
 

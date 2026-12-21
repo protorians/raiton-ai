@@ -1,6 +1,6 @@
 {
   "name": "@raiton/ai",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Provider-agnostic AI gateway for the Raiton framework: providers, routing, prompts, tools, guardrails, usage, cache, evals and observability.",
   "repository": {
     "type": "git",
@@ -38,7 +38,6 @@
     "main.console.ts",
     "README.md",
     "README.fr.md",
-    "README.en.md",
     "CHANGELOG.md",
     "docs",
     "llms.txt",
@@ -57,7 +56,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
-    "raiton": "^6.20.1-beta.42",
+    "raiton": "^6.22.0-beta.48",
     "typescript": "^7.0.2"
   },
   "engines": {
@@ -65,6 +64,6 @@
   },
   "license": "MIT",
   "peerDependencies": {
-    "raiton": "^6.20.1-beta.42"
+    "raiton": "^6.22.0-beta.48"
   }
 }

@@ -5,7 +5,19 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
 versionnage suit [SemVer](https://semver.org/lang/fr/). La version du contrat
 public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-21
+
+### Ajouté
+
+- Exposition des artefacts du Bolt via l’Artifact Bridge (`source/artifacts.ts`) et tests dédiés.
+
+### Modifié
+
+- Cible Raiton relevée vers `6.22.0-beta.48` (`>=6.22.0-beta.48 <7.0.0`) dans le manifeste, la configuration et la documentation.
+
+### Documentation
+
+- Suppression de `README.en.md` redondant (l’anglais reste dans `README.md`) et ajout du guide de migration français `docs/migration.fr.md`.
 
 ## [0.3.0] - 2026-12-03
 

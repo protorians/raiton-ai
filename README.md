@@ -108,7 +108,7 @@ Revision 2 defines the **target**. The reference implementation covers the boxes
 
 - **Code**: `source/` (kernel, gateway, providers, routing, prompts, tools, guardrails, usage, cache, evals, experiments, multimodal, batches, governance, compat, CQRS, REST, GraphQL, CLI, persistence).
 - **Tests**: `bun test tests` — golden path, fake/HTTP providers, routing, multi-tenant cache, prompts, tools, guardrails, quotas, evals, experiments, batches, compatibility, persistence, CLI and security.
-- **Documentation**: [French README](./README.fr.md), [detailed English guide](./README.en.md), [French error catalogue](./docs/errors.fr.md), [English catalogue](./docs/errors.md), [migration guide](./docs/migration.md), [`llms.txt`](./llms.txt), [`AGENTS.md`](./AGENTS.md).
+- **Documentation**: [French README](./README.fr.md), [French error catalogue](./docs/errors.fr.md), [English catalogue](./docs/errors.md), [migration guide](./docs/migration.md) / [guide de migration](./docs/migration.fr.md), [`llms.txt`](./llms.txt), [`AGENTS.md`](./AGENTS.md).
 - **Examples**: [`examples/`](./examples).
 
 > HTTP connectors are provided, including AWS SigV4 Bedrock signing, OpenAI/Azure transcription and speech synthesis, Google embeddings and Mistral rerank. Persistent binary uploads remain handled by an `@raiton/storage` hook. Specs `002+` remain the reference for advanced prompts, trust, evaluations, multimodal and compatibility details.
