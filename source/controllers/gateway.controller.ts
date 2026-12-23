@@ -1,5 +1,5 @@
 import {Authenticate, Public} from "raiton/auth"
-import {Body, Controllable, Get, HealthCheck, Param, Post, Query, Req} from "raiton/framework"
+import {Body, Controllable, Get, HealthCheck, Hookable, Param, Post, Query, Req} from "raiton/framework"
 import {Input, Output} from "raiton/contracts"
 import {requestContext, run} from "../http/helpers.ts"
 import {sseFromEvents, sseResponse} from "../http/sse.ts"
@@ -33,6 +33,7 @@ function wantsSse(context: any): boolean {
   return header(context, "accept").includes("text/event-stream")
 }
 
+@Hookable()
 @Controllable("/ai")
 export class GatewayController {
   @Get("/health")
@@ -173,6 +174,7 @@ export class GatewayController {
   }
 }
 
+@Hookable()
 @Controllable("/v1")
 export class CompatController {
   @Post("/chat/completions")

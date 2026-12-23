@@ -5,6 +5,16 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
 versionnage suit [SemVer](https://semver.org/lang/fr/). La version du contrat
 public (`CONTRACT_VERSION`) est suivie séparément de la version du paquet.
 
+## 0.4.1 — 2026-12-23
+
+### Ajouté
+
+- Décoration des artefacts montables (contrôleurs, handlers CQRS, résolveurs GraphQL, serveurs MCP, planificateurs et processeurs de file) avec `@Hookable()` afin de permettre leur observation via `@HookFor`, avec le test `tests/hookable.test.ts`.
+
+### Modifié
+
+- Cible Raiton relevée vers `6.23.2-beta.51` (`>=6.23.2-beta.51 <7.0.0`) dans le manifeste, la configuration et la documentation.
+
 ## [0.4.0] - 2026-12-21
 
 ### Ajouté

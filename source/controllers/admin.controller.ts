@@ -1,5 +1,5 @@
 import {Authenticate} from "raiton/auth"
-import {Body, Controllable, Delete, Get, Param, Post, Query, Req} from "raiton/framework"
+import {Body, Controllable, Delete, Get, Hookable, Param, Post, Query, Req} from "raiton/framework"
 import {Input, Output} from "raiton/contracts"
 import {requestContext, run} from "../http/helpers.ts"
 import * as C from "../cqrs/contracts.ts"
@@ -21,6 +21,7 @@ import {
   View,
 } from "../http/contracts.ts"
 
+@Hookable()
 @Controllable("/ai")
 export class AiAdminController {
   @Get("/providers")

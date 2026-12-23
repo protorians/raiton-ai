@@ -1,5 +1,5 @@
 import "reflect-metadata"
-import {McpArg, McpPrompt, McpResource, McpServer, McpTool} from "raiton/framework"
+import {Hookable, McpArg, McpPrompt, McpResource, McpServer, McpTool} from "raiton/framework"
 import {AiRuntime} from "./kernel.ts"
 import {assertCapability} from "./capabilities.ts"
 
@@ -13,9 +13,10 @@ function ai() {
  * handler; tenant resolution remains server-side (multi-tenant calls without a
  * resolved tenant are rejected by governance).
  */
+@Hookable()
 @McpServer({
   name: "raiton-ai",
-  version: "0.2.0",
+  version: "0.4.1",
   path: "/mcp/ai",
   description: "Provider-agnostic AI gateway: chat, embeddings, rerank, models, cost and routing.",
   rateLimitPerMinute: 120,

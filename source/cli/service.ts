@@ -250,7 +250,7 @@ export class AiCliService {
     ].join("\n"))
     write("raiton-ai.persistence.json", json({
       schemaVersion: 1,
-      generatorVersion: "0.2.0",
+      generatorVersion: "0.4.1",
       capabilities: config.capabilities,
       generatedAt: new Date().toISOString(),
       entities: ["AiRequest", "Completion", "UsageRecord", "PromptVersion", "EvalRun", "AuditRecord", "CacheEntry", "BatchJob"],
@@ -797,7 +797,7 @@ export class AiCliService {
 
   async upgrade(options: Record<string, any> = {}): Promise<CliResult> {
     return result(EXIT.success, {
-      installed: "0.2.0",
+      installed: "0.4.1",
       contractVersion: CONTRACT_VERSION,
       raiton: RAITON_SUPPORTED_RANGE,
       migrations: [],

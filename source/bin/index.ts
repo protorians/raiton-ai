@@ -4,7 +4,7 @@ import {Command} from "commander"
 import {RaitonCommands, RaitonConfig} from "raiton/core"
 import AiCommand from "../commands/definitions.ts"
 
-const cli = new Command().name("raiton-ai").version("0.2.0")
+const cli = new Command().name("raiton-ai").version("0.4.1")
 
 try {
   await RaitonConfig.sync(process.cwd())

@@ -1,5 +1,5 @@
 import "reflect-metadata"
-import {Scheduler, Every} from "raiton/framework"
+import {Every, Hookable, Scheduler} from "raiton/framework"
 import {Processor, QUEUE_PROCESSOR_METADATA} from "raiton/queues"
 import type {ProcessorMetadataInterface} from "raiton/types"
 import {AiRuntime} from "./kernel.ts"
@@ -18,6 +18,7 @@ function Process(name: string) {
   }
 }
 
+@Hookable()
 @Scheduler({name: "raiton-ai-maintenance"})
 export class AiMaintenanceScheduler {
   @Every("15m", {name: "ai:reservations"})
@@ -58,6 +59,7 @@ export class AiMaintenanceScheduler {
   }
 }
 
+@Hookable()
 @Processor("ai-batches", {concurrency: 2, timeoutMs: 120_000})
 export class AiBatchProcessor {
   @Process("batch-run")
